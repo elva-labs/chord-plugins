@@ -33,6 +33,26 @@ it("searches one repository on its host for the user's open pull requests", asyn
   expect(fieldsOf(call.args).get("query")).toContain(`first: ${MAX_MINE}`);
 });
 
+it("searches a whole host, each pull request in the repository GitHub names", async () => {
+  const web = { host: "ghe.corp.example", owner: "orbit", name: "web" };
+  const gh = fakeGh(() =>
+    found([
+      node({ number: 5, repo: web }),
+      { ...node({ number: 6 }), repository: null },
+    ]),
+  );
+  const read = await readMine(gh, { host: "ghe.corp.example" });
+  const call = gh.calls[0]!;
+  expect(call.where).toEqual({ host: "ghe.corp.example" });
+  expect(fieldsOf(call.args).get("q")).toBe(
+    "is:pr is:open author:@me sort:created-desc",
+  );
+  if ("trouble" in read) throw new Error("trouble");
+  expect(read.pulls.map((pull) => pull.key)).toEqual([
+    "ghe.corp.example/orbit/web#5",
+  ]);
+});
+
 it("reads titles and names as plain words, and rebuilds each address", async () => {
   const gh = fakeGh(() =>
     found([

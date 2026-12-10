@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { PageData, PageRow } from "./offers.js";
+import type { MineRow, PageData, PageRow } from "./offers.js";
 import { page } from "./page.js";
 
 /** An element as much as the page's script uses of one. */
@@ -10,6 +10,9 @@ class Element {
   style: Record<string, string> = {};
   attributes: Record<string, string> = {};
   hidden = false;
+  value = "";
+  focused = false;
+  parentNode: Element | null = null;
   title = "";
   tabIndex = -1;
   type = "";
@@ -59,6 +62,20 @@ class Element {
     for (const fn of this.#listeners.click ?? []) fn();
   }
 
+  focus(): void {
+    this.focused = true;
+  }
+
+  contains(other: unknown): boolean {
+    return other === this || this.all().includes(other as Element);
+  }
+
+  /** Types into it, as a field. */
+  type_(text: string): void {
+    this.value = text;
+    for (const fn of this.#listeners.input ?? []) fn();
+  }
+
   /** Presses a key on it, and says whether the page kept the key's own
       doing from happening. */
   press(key: string): boolean {
@@ -94,21 +111,36 @@ function load() {
     "refresh",
     "again",
     "asks",
-    "scope",
-    "scope-text",
-    "all",
     "mine",
     "mine-count",
     "mine-rows",
+    "chips",
+    "add",
+    "menu",
+    "find",
+    "options",
   ]) {
     byId.set(id, new Element("div"));
   }
+  const pick = new Element("span");
+  const add = byId.get("add") as Element;
+  const menu = byId.get("menu") as Element;
+  pick.children = [add, menu];
+  add.parentNode = pick;
+  menu.hidden = true;
+  const away: ((event: { target: unknown }) => void)[] = [];
   const root = { dataset: {} as Record<string, string> };
   const document = {
     documentElement: root,
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new Element(tag),
     createElementNS: (_: string, tag: string) => new Element(tag),
+    addEventListener: (
+      kind: string,
+      fn: (event: { target: unknown }) => void,
+    ) => {
+      if (kind === "mousedown") away.push(fn);
+    },
     createTextNode: (text: string) => {
       const node = new Element("#text");
       node.textContent = text;
@@ -140,7 +172,8 @@ function load() {
     rows
       .all()
       .filter((one) => one.tag === "button" && one.textContent === label);
-  return { html, byId, root, sent, shown, hooks, rows, buttons };
+  const clickAway = () => away.forEach((fn) => fn({ target: rows }));
+  return { html, byId, root, sent, shown, hooks, rows, buttons, clickAway };
 }
 
 function row(over: Partial<PageRow> = {}): PageRow {
@@ -162,7 +195,40 @@ function row(over: Partial<PageRow> = {}): PageRow {
 }
 
 function data(rows: PageRow[], over: Partial<PageData> = {}): PageData {
-  return { updated: Date.now(), trouble: null, rows, ...over };
+  return {
+    updated: Date.now(),
+    troubles: [],
+    rows,
+    mine: [],
+    chips: { none: [], sessions: {} },
+    ...over,
+  };
+}
+
+function mineRow(over: Partial<MineRow> = {}): MineRow {
+  return {
+    key: "github.com/orbit/api#50",
+    title: "Cache the token",
+    url: "https://github.com/orbit/api/pull/50",
+    repo: "orbit/api",
+    number: 50,
+    head: "cache",
+    draft: false,
+    state: "ok",
+    checks: { failed: 0, passed: 2, running: 0 },
+    review: { kind: "approved", who: ["Grace"] },
+    summary: "ready",
+    ...over,
+  };
+}
+
+/** The text of each chip on the row. */
+function chipsOn(byId: Map<string, Element>): string[] {
+  return (byId.get("chips") as Element).children.map((one) =>
+    one.className === "fchip"
+      ? (one.children[0]?.textContent ?? "")
+      : `(${one.textContent})`,
+  );
 }
 
 it("writes nothing as markup from a script, and its script parses", () => {
@@ -228,12 +294,20 @@ it("offers what each standing allows, and sends only the pull request's key", ()
 
 it("says what is in the way, follows the scheme, and takes only data with rows", () => {
   const { hooks, byId, root } = load();
-  hooks.data?.(data([], { trouble: "gh is not signed in to github.com" }));
+  hooks.data?.(
+    data([], {
+      troubles: [
+        { host: "github.com", text: "gh is not signed in to github.com" },
+      ],
+    }),
+  );
   expect(byId.get("trouble")?.hidden).toBe(false);
   expect(byId.get("trouble-text")?.textContent).toBe(
     "gh is not signed in to github.com",
   );
-  expect(byId.get("rows")?.textContent).toContain("No reviews asked of you.");
+  expect(byId.get("rows")?.textContent).toContain(
+    "Nobody is waiting on a review from you.",
+  );
   hooks.data?.({ rows: "no" });
   expect(byId.get("trouble-text")?.textContent).toBe(
     "gh is not signed in to github.com",
@@ -282,56 +356,218 @@ it("lights the pull request a notification named", () => {
   expect(lit.map((one) => one.dataset.key)).toEqual(["b"]);
 });
 
-it("draws an overview's own pull requests, and asks for every repository", () => {
+it("draws the user's own pull requests, each naming its repository", () => {
   const { hooks, byId, sent } = load();
-  hooks.data?.(data([], { repo: "orbit/api", mine: null }));
-  expect(byId.get("mine")?.hidden).toBe(false);
+  hooks.data?.(data([], { mine: null }));
   expect(byId.get("mine-rows")?.textContent).toBe("Not read yet.");
-  expect(byId.get("rows")?.textContent).toContain(
-    "No reviews asked of you here.",
-  );
+  expect(byId.get("mine-count")?.textContent).toBe("");
   hooks.data?.(
     data([], {
-      repo: "orbit/api",
       mine: [
-        {
-          key: "github.com/orbit/api#50",
+        mineRow({
           title: "<b>Cache</b>",
-          url: "https://github.com/orbit/api/pull/50",
-          number: 50,
-          head: "cache",
-          draft: false,
+          repo: "ghe.corp.example/orbit/api",
           state: "failed",
-          checks: { failed: 0, passed: 2, running: 0 },
           review: { kind: "changes", who: ["Grace"] },
-          summary: "changes requested",
-        },
+        }),
       ],
     }),
   );
   const mine = byId.get("mine-rows") as Element;
   expect(mine.textContent).toContain("<b>Cache</b>");
   expect(mine.textContent).toContain("Changes requested by Grace");
-  expect(byId.get("scope-text")?.textContent).toBe("Showing orbit/api");
+  expect(mine.textContent).toContain("ghe.corp.example/orbit/api #50");
+  expect(byId.get("mine-count")?.textContent).toBe("1");
   mine
     .all()
     .find((one) => one.tag === "button")
     ?.click();
-  byId.get("all")?.click();
   expect(sent.slice(1)).toEqual([
     { do: "open", key: "github.com/orbit/api#50" },
-    { do: "all" },
   ]);
-  hooks.data?.(data([]));
-  expect(byId.get("mine")?.hidden).toBe(true);
-  expect(byId.get("scope")?.hidden).toBe(true);
 });
 
-it("looks among every repository for a pull request an overview leaves out", () => {
-  const { hooks, rows, sent } = load();
-  hooks.data?.(data([], { repo: "orbit/api", mine: [] }));
+/** Rows in three repositories, and the user's own in two. */
+function spread(chips: PageData["chips"]): PageData {
+  return data(
+    [
+      row({ key: "a", repo: "orbit/api" }),
+      row({ key: "b", repo: "orbit/sdk" }),
+      row({ key: "c", repo: "ghe.corp.example/pay/ledger" }),
+    ],
+    {
+      mine: [
+        mineRow({ key: "m1", repo: "orbit/api" }),
+        mineRow({ key: "m2", repo: "acme/tools" }),
+      ],
+      chips,
+    },
+  );
+}
+
+const keysIn = (rows: Element) =>
+  rows.querySelectorAll(".orow").map((one) => one.dataset.key);
+
+it("shows only the chips' repositories, those of the session on screen", () => {
+  const { hooks, byId, rows } = load();
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(
+    spread({
+      none: ["orbit/api"],
+      sessions: { s1: ["Orbit/API", "orbit/sdk"], s2: [] },
+    }),
+  );
+  expect(chipsOn(byId)).toEqual(["Orbit/API", "orbit/sdk"]);
+  expect(keysIn(rows)).toEqual(["a", "b"]);
+  expect(byId.get("count")?.textContent).toBe("2");
+  expect(keysIn(byId.get("mine-rows") as Element)).toEqual(["m1"]);
+
+  hooks.context?.({ session: "s2" });
+  expect(chipsOn(byId)).toEqual(["(All repositories)"]);
+  expect(keysIn(rows)).toEqual(["a", "b", "c"]);
+  expect(keysIn(byId.get("mine-rows") as Element)).toEqual(["m1", "m2"]);
+
+  hooks.context?.({ session: "elsewhere" });
+  expect(chipsOn(byId)).toEqual(["orbit/api"]);
+  hooks.context?.({ session: null });
+  expect(chipsOn(byId)).toEqual(["orbit/api"]);
+  expect(keysIn(rows)).toEqual(["a"]);
+});
+
+it("takes a chip away with its cross, and with none left shows every repository", () => {
+  const { hooks, byId, rows, sent } = load();
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/api"] } }));
+  const chip = (byId.get("chips") as Element).children[0];
+  const cross = chip?.children.find((one) => one.className === "clr");
+  expect(cross?.title).toBe("Remove orbit/api");
+  cross?.click();
+  expect(sent.slice(1)).toEqual([{ do: "chips", session: "s1", repos: [] }]);
+  expect(chipsOn(byId)).toEqual(["(All repositories)"]);
+  expect(keysIn(rows)).toEqual(["a", "b", "c"]);
+});
+
+it("says nothing more than the chips, and nobody waiting when they leave no reviews", () => {
+  const { hooks, byId } = load();
+  hooks.data?.(spread({ none: ["acme/tools"], sessions: {} }));
+  expect(chipsOn(byId)).toEqual(["acme/tools"]);
+  expect(byId.get("rows")?.textContent).toBe(
+    "Nobody is waiting on a review from you.",
+  );
+  expect(byId.get("count")?.textContent).toBe("");
+  expect(keysIn(byId.get("mine-rows") as Element)).toEqual(["m2"]);
+  hooks.data?.(spread({ none: ["orbit/web"], sessions: {} }));
+  expect(byId.get("mine-rows")?.textContent).toBe(
+    "You have no open pull requests here.",
+  );
+});
+
+it("adds and takes away repositories in the picker, which stays open until Escape or a click away", () => {
+  const { hooks, byId, rows, sent, clickAway } = load();
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/sdk"] } }));
+  const add = byId.get("add") as Element;
+  const menu = byId.get("menu") as Element;
+  const options = byId.get("options") as Element;
+  const offered = () =>
+    options.children.map(
+      (one) =>
+        `${one.children[0]?.textContent}${one.attributes["aria-checked"] === "true" ? " ✓" : ""}`,
+    );
+  add.click();
+  expect(menu.hidden).toBe(false);
+  expect(add.attributes["aria-expanded"]).toBe("true");
+  expect(byId.get("find")?.focused).toBe(true);
+  expect(offered()).toEqual([
+    "orbit/sdk ✓",
+    "acme/tools",
+    "ghe.corp.example/pay/ledger",
+    "orbit/api",
+  ]);
+
+  options.children[3]?.click();
+  expect(sent.at(-1)).toEqual({
+    do: "chips",
+    session: "s1",
+    repos: ["orbit/sdk", "orbit/api"],
+  });
+  expect(menu.hidden).toBe(false);
+  expect(chipsOn(byId)).toEqual(["orbit/sdk", "orbit/api"]);
+  expect(keysIn(rows)).toEqual(["a", "b"]);
+  expect(offered()).toEqual([
+    "orbit/sdk ✓",
+    "orbit/api ✓",
+    "acme/tools",
+    "ghe.corp.example/pay/ledger",
+  ]);
+
+  options.children[0]?.click();
+  expect(sent.at(-1)).toEqual({
+    do: "chips",
+    session: "s1",
+    repos: ["orbit/api"],
+  });
+
+  (byId.get("find") as Element).type_("LEDG");
+  expect(offered()).toEqual(["ghe.corp.example/pay/ledger"]);
+  menu.press("Enter");
+  expect(chipsOn(byId)).toEqual(["orbit/api", "ghe.corp.example/pay/ledger"]);
+  (byId.get("find") as Element).type_("nothing");
+  expect(options.textContent).toBe("No repository matches.");
+
+  expect(menu.press("Escape")).toBe(true);
+  expect(menu.hidden).toBe(true);
+  expect(add.attributes["aria-expanded"]).toBe("false");
+  add.click();
+  clickAway();
+  expect(menu.hidden).toBe(true);
+});
+
+it("keeps the chips of a session the plugin does not know yet as the project's", () => {
+  const { hooks, byId, sent } = load();
+  hooks.context?.({ session: "new" });
+  hooks.data?.(spread({ none: ["orbit/api"], sessions: {} }));
+  const cross = (byId.get("chips") as Element).children[0]?.children[1];
+  cross?.click();
+  expect(sent.at(-1)).toEqual({ do: "chips", session: null, repos: [] });
+});
+
+it("brings in the repository of a pull request a notification named that the chips leave out", () => {
+  const { hooks, byId, rows, sent } = load();
+  hooks.data?.(spread({ none: ["orbit/api"], sessions: {} }));
   hooks.target?.("pr/b");
-  expect(sent.slice(1)).toEqual([{ do: "all" }]);
-  hooks.data?.(data([row({ key: "b" })]));
-  expect(rows.querySelectorAll(".hl")).toHaveLength(1);
+  expect(sent.at(-1)).toEqual({
+    do: "chips",
+    session: null,
+    repos: ["orbit/api", "orbit/sdk"],
+  });
+  expect(chipsOn(byId)).toEqual(["orbit/api", "orbit/sdk"]);
+  expect(rows.querySelectorAll(".hl").map((one) => one.dataset.key)).toEqual([
+    "b",
+  ]);
+});
+
+it("says what is in the way only on a host a chip is on, or on any with none", () => {
+  const { hooks, byId } = load();
+  const troubles = [
+    { host: "ghe.corp.example", text: "Not signed in to ghe.corp.example." },
+  ];
+  hooks.data?.(
+    data([], { troubles, chips: { none: ["orbit/api"], sessions: {} } }),
+  );
+  expect(byId.get("trouble")?.hidden).toBe(true);
+  hooks.data?.(
+    data([], {
+      troubles,
+      chips: {
+        none: ["orbit/api", "GHE.corp.example/pay/ledger"],
+        sessions: {},
+      },
+    }),
+  );
+  expect(byId.get("trouble-text")?.textContent).toBe(
+    "Not signed in to ghe.corp.example.",
+  );
+  hooks.data?.(data([], { troubles }));
+  expect(byId.get("trouble")?.hidden).toBe(false);
 });

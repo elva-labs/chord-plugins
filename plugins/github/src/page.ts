@@ -1,11 +1,14 @@
 /**
- * The page the viewer shows: the reviews asked of the user, one row each,
- * with what can be done about it. As a project's overview it shows one
- * repository, with the user's own open pull requests there first. The page
- * holds no data of its own. It
- * asks the plugin for what it shows once it has loaded and draws each
- * message that comes, and every word from GitHub goes onto it as text,
- * never as markup. Its colours are the app's theme, read from the custom
+ * The page the viewer shows: the user's own open pull requests, then the
+ * reviews asked of them, one row each, with what can be done about it. A
+ * row of repository chips above them keeps to those repositories, the
+ * chips of the session on screen; a chip's cross takes it away, the "+"
+ * opens a picker of the repositories with something to show, and no chips
+ * is every repository. A change of chips goes to the plugin, which keeps
+ * it for the session. The page holds no data of its own. It asks the
+ * plugin for what it shows once it has loaded and draws each message that
+ * comes, and every word from GitHub goes onto it as text, never as
+ * markup. Its colours are the app's theme, read from the custom
  * properties the app sets on the page's root, with the app's own dark and
  * light as they stand where those are missing.
  *
@@ -21,12 +24,12 @@ export function page(): string {
 <main class="ovw">
   <div class="ov-top">
     <h2>Pull requests</h2>
+    <span class="fchips"><span id="chips"></span><span class="fpick"><button class="fadd" id="add" type="button" title="Choose repositories" aria-haspopup="menu" aria-expanded="false">${icon("plus")}</button><div class="rmenu" id="menu" role="menu" hidden><label class="find">${icon("search")}<input id="find" type="text" placeholder="Find a repository" autocomplete="off" spellcheck="false"></label><div id="options"></div></div></span></span>
     <span class="upd"><span id="updated"></span><button id="refresh" type="button">${icon("refresh", "i s")}Refresh</button></span>
   </div>
   <div class="ov-trouble" id="trouble" hidden><span class="w">Trouble</span><span id="trouble-text"></span><span class="btns"><button class="btn" id="again" type="button">Try again</button></span></div>
-  <p class="scope" id="scope" hidden><span id="scope-text"></span><button class="btn" id="all" type="button">Show all repositories</button></p>
-  <section class="grp" id="mine" hidden>
-    <h3>Your pull requests <span id="mine-count">0</span></h3>
+  <section class="grp" id="mine">
+    <h3>Opened by you <span id="mine-count"></span></h3>
     <div id="mine-rows"></div>
   </section>
   <section class="grp" id="asks">
@@ -48,7 +51,9 @@ const ICONS = `
 <symbol id="person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.6"/><path d="M3 13.5c.8-2.6 2.7-3.8 5-3.8s4.2 1.2 5 3.8"/></symbol>
 <symbol id="refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/></symbol>
 <symbol id="ext" viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5"/></symbol>
-<symbol id="dash" viewBox="0 0 16 16"><path d="M5 8h6"/></symbol>`;
+<symbol id="dash" viewBox="0 0 16 16"><path d="M5 8h6"/></symbol>
+<symbol id="plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+<symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/></symbol>`;
 
 /** The app's tokens where it sets them, and its own dark and light where
     it does not. */
@@ -109,7 +114,32 @@ svg.s { width: 12px; height: 12px; }
 .ov-trouble { margin: 8px 0 0; padding: 7px 10px; border-radius: var(--radius); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--del) 45%, transparent); font-size: 12px; color: var(--ink-2); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ov-trouble .w { color: var(--del); font-weight: 600; }
 .ov-trouble .btns { margin-left: auto; display: flex; gap: 6px; }
-.scope { margin: 6px 0 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+.ov-top .fchips { align-self: center; display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.ov-top #chips { display: contents; }
+.ov-top .fchip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 3px 0 9px; border-radius: 999px; font-size: 12px; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rule-strong); white-space: nowrap; max-width: 260px; }
+.ov-top .fchip > span { overflow: hidden; text-overflow: ellipsis; }
+.ov-top .fchip .clr { width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%; color: var(--ink-3); flex: none; }
+.ov-top .fchip .clr svg { width: 10px; height: 10px; }
+.ov-top .fchip .clr:hover { background: var(--surface-2); color: var(--accent); }
+.ov-top .fph { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.ov-top .fpick { position: relative; display: flex; }
+.ov-top .fadd { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--ink-3); }
+.ov-top .fadd svg { width: 12px; height: 12px; }
+.ov-top .fadd:hover, .ov-top .fadd.open { background: var(--surface-2); color: var(--ink); }
+.rmenu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 5; width: 300px; max-height: 320px; display: flex; flex-direction: column; padding: 4px; border-radius: calc(var(--radius) + 2px); background: var(--surface); box-shadow: 0 0 0 1px var(--divider), 0 12px 32px color-mix(in srgb, black 24%, transparent); font-size: 12.5px; }
+.rmenu .find { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-bottom: 4px; border-radius: 5px; background: color-mix(in srgb, var(--surface) 90%, var(--ink) 10%); color: var(--ink-3); }
+.rmenu .find svg { width: 12px; height: 12px; }
+.rmenu .find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; caret-color: var(--accent); }
+.rmenu .find input::placeholder { color: var(--ink-3); }
+.rmenu #options { overflow-y: auto; min-height: 0; }
+.rmenu .opt { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 16px; column-gap: 8px; align-items: center; padding: 5px 8px; border-radius: 5px; color: var(--ink-2); white-space: nowrap; text-align: left; }
+.rmenu .opt > span { overflow: hidden; text-overflow: ellipsis; }
+.rmenu .opt .host { color: var(--ink-3); }
+.rmenu .opt.on { color: var(--ink); }
+.rmenu .opt.focus, .rmenu .opt:hover { background: var(--accent-soft); color: var(--ink); }
+.rmenu .opt .tick { color: var(--accent); display: grid; place-items: center; }
+.rmenu .opt .tick svg { width: 12px; height: 12px; }
+.rmenu .none { padding: 5px 8px; color: var(--ink-3); }
 .grp { margin-top: 16px; }
 .grp h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); display: flex; gap: 6px; }
 .grp h3 span { color: var(--ink-3); font-weight: 400; }
@@ -180,13 +210,17 @@ const SCRIPT = `
   var updatedEl = document.getElementById("updated");
   var troubleEl = document.getElementById("trouble");
   var troubleText = document.getElementById("trouble-text");
-  var scopeEl = document.getElementById("scope");
-  var scopeText = document.getElementById("scope-text");
-  var mineEl = document.getElementById("mine");
   var mineRows = document.getElementById("mine-rows");
   var mineCount = document.getElementById("mine-count");
+  var chipsEl = document.getElementById("chips");
+  var addEl = document.getElementById("add");
+  var menuEl = document.getElementById("menu");
+  var findEl = document.getElementById("find");
+  var optionsEl = document.getElementById("options");
   var shown = null;
   var target = null;
+  var session = null;
+  var focused = 0;
 
   function send(payload) { if (bridge) bridge.send(payload); }
 
@@ -367,7 +401,10 @@ const SCRIPT = `
 
   function mineRowOf(row) {
     var parts = startOf(row, row.state, true);
-    parts.main.appendChild(el("div", "sub", "#" + row.number + " · " + row.head + " · " + row.summary));
+    var sub = el("div", "sub");
+    repoName(sub, row.repo);
+    sub.appendChild(document.createTextNode(" #" + row.number + " · " + row.head + " · " + row.summary));
+    parts.main.appendChild(sub);
     parts.node.appendChild(checksOf(row));
     parts.node.appendChild(myReviewOf(row));
     var acts = el("div", "acts");
@@ -383,18 +420,162 @@ const SCRIPT = `
     return empty;
   }
 
-  function scoped() { return typeof shown.repo === "string"; }
+  function lower(text) { return String(text).toLowerCase(); }
 
-  function drawMine() {
-    scopeEl.hidden = !scoped();
-    mineEl.hidden = !scoped();
+  function strings(list) {
+    return Array.isArray(list) ? list.filter(function (one) { return typeof one === "string"; }) : [];
+  }
+
+  // The key the chips on screen are kept under: the session on screen
+  // while the plugin knows it as the project's, else the project's own.
+  function keyed() {
+    var sessions = shown && shown.chips && shown.chips.sessions;
+    return session !== null && sessions && Array.isArray(sessions[session]) ? session : null;
+  }
+
+  function chips() {
+    if (shown === null || !shown.chips) return [];
+    var key = keyed();
+    return strings(key === null ? shown.chips.none : shown.chips.sessions[key]);
+  }
+
+  function within(repo, list) {
+    if (list.length === 0) return true;
+    var name = lower(repo);
+    return list.some(function (one) { return lower(one) === name; });
+  }
+
+  function hostOf(repo) {
+    var parts = String(repo).split("/");
+    return parts.length === 3 ? lower(parts[0]) : "github.com";
+  }
+
+  function allRows() { return shown && Array.isArray(shown.rows) ? shown.rows : []; }
+  function allMine() { return shown && Array.isArray(shown.mine) ? shown.mine : null; }
+
+  function choose(list) {
+    if (shown === null) return;
+    var key = keyed();
+    if (!shown.chips || typeof shown.chips !== "object") shown.chips = { none: [], sessions: {} };
+    if (key === null) shown.chips.none = list;
+    else shown.chips.sessions[key] = list;
+    send({ do: "chips", session: key, repos: list });
+    draw();
+  }
+
+  function repoName(node, repo) {
+    var slash = repo.lastIndexOf("/", repo.lastIndexOf("/") - 1);
+    if (slash > 0) node.appendChild(el("span", "host", repo.slice(0, slash + 1)));
+    node.appendChild(document.createTextNode(repo.slice(slash + 1)));
+  }
+
+  function drawChips(list) {
+    chipsEl.replaceChildren();
+    if (list.length === 0) chipsEl.appendChild(el("span", "fph", "All repositories"));
+    list.forEach(function (repo) {
+      var chip = el("span", "fchip");
+      chip.appendChild(el("span", "", repo));
+      var clear = el("button", "clr");
+      clear.type = "button";
+      clear.title = "Remove " + repo;
+      clear.setAttribute("aria-label", "Remove " + repo);
+      clear.appendChild(svg("x"));
+      clear.addEventListener("click", function () {
+        choose(list.filter(function (one) { return one !== repo; }));
+      });
+      chip.appendChild(clear);
+      chipsEl.appendChild(chip);
+    });
+  }
+
+  // The repositories the picker offers: the chosen ones first, then every
+  // other one with a pull request on the page, narrowed by what is typed.
+  function choices(list) {
+    var seen = {};
+    var out = [];
+    var add = function (repo) {
+      if (typeof repo !== "string" || seen[lower(repo)]) return;
+      seen[lower(repo)] = true;
+      out.push(repo);
+    };
+    list.forEach(add);
+    var others = [];
+    allRows().forEach(function (row) { others.push(row.repo); });
+    (allMine() || []).forEach(function (row) { others.push(row.repo); });
+    others.sort(function (a, b) { return lower(a) < lower(b) ? -1 : lower(a) > lower(b) ? 1 : 0; });
+    others.forEach(add);
+    var typed = lower(findEl.value || "").trim();
+    return typed ? out.filter(function (repo) { return lower(repo).indexOf(typed) !== -1; }) : out;
+  }
+
+  function toggle(repo) {
+    var list = chips();
+    choose(within(repo, list) && list.length > 0
+      ? list.filter(function (one) { return lower(one) !== lower(repo); })
+      : list.concat([repo]));
+  }
+
+  function drawOptions() {
+    optionsEl.replaceChildren();
+    var list = chips();
+    var offered = choices(list);
+    if (focused >= offered.length) focused = Math.max(0, offered.length - 1);
+    if (offered.length === 0) {
+      optionsEl.appendChild(el("div", "none", findEl.value ? "No repository matches." : "No repositories yet."));
+      return;
+    }
+    offered.forEach(function (repo, at) {
+      var on = list.length > 0 && within(repo, list);
+      var opt = el("button", "opt" + (on ? " on" : "") + (at === focused ? " focus" : ""));
+      opt.type = "button";
+      opt.tabIndex = -1;
+      opt.setAttribute("role", "menuitemcheckbox");
+      opt.setAttribute("aria-checked", on ? "true" : "false");
+      var label = el("span");
+      repoName(label, repo);
+      opt.appendChild(label);
+      var tick = el("span", "tick");
+      if (on) tick.appendChild(svg("tick"));
+      opt.appendChild(tick);
+      opt.addEventListener("click", function () {
+        focused = at;
+        toggle(repo);
+        findEl.focus();
+      });
+      optionsEl.appendChild(opt);
+    });
+  }
+
+  function opened() { return !menuEl.hidden; }
+
+  function openMenu() {
+    menuEl.hidden = false;
+    addEl.classList.add("open");
+    addEl.setAttribute("aria-expanded", "true");
+    findEl.value = "";
+    focused = 0;
+    drawOptions();
+    findEl.focus();
+  }
+
+  function closeMenu() {
+    if (!opened()) return;
+    menuEl.hidden = true;
+    addEl.classList.remove("open");
+    addEl.setAttribute("aria-expanded", "false");
+  }
+
+  function drawMine(list) {
     mineRows.replaceChildren();
-    if (!scoped()) return;
-    scopeText.textContent = shown.repo ? "Showing " + shown.repo : "Showing this project's repository";
-    var mine = Array.isArray(shown.mine) ? shown.mine : null;
-    mineCount.textContent = mine ? String(mine.length) : "";
-    if (mine === null) mineRows.appendChild(emptyOf("run", "Not read yet."));
-    else if (mine.length === 0) mineRows.appendChild(emptyOf("tick", "You have no open pull requests here."));
+    var mine = allMine();
+    if (mine === null) {
+      mineCount.textContent = "";
+      mineRows.appendChild(emptyOf("run", "Not read yet."));
+      return;
+    }
+    mine = mine.filter(function (row) { return within(row.repo, list); });
+    mineCount.textContent = String(mine.length);
+    if (mine.length === 0) mineRows.appendChild(emptyOf("tick", list.length > 0 ? "You have no open pull requests here." : "You have no open pull requests."));
     else mine.forEach(function (row) { mineRows.appendChild(mineRowOf(row)); });
   }
 
@@ -403,9 +584,8 @@ const SCRIPT = `
     var node = parts.node;
     var main = parts.main;
     var sub = el("div", "sub");
-    var slash = row.repo.lastIndexOf("/", row.repo.lastIndexOf("/") - 1);
-    if (slash > 0) sub.appendChild(el("span", "host", row.repo.slice(0, slash + 1)));
-    sub.appendChild(document.createTextNode(row.repo.slice(slash + 1) + " #" + row.number + " · by " + row.author + " · " + ago(row.at) + " · " + (row.draft ? "Draft" : "Ready")));
+    repoName(sub, row.repo);
+    sub.appendChild(document.createTextNode(" #" + row.number + " · by " + row.author + " · " + ago(row.at) + " · " + (row.draft ? "Draft" : "Ready")));
     main.appendChild(sub);
 
     node.appendChild(checksOf(row));
@@ -414,17 +594,34 @@ const SCRIPT = `
     return node;
   }
 
+  // The first trouble on a host one of the chips is on, or on any host
+  // when there are none, since only then is something on the page missing.
+  function troubleOf(list) {
+    var troubles = shown && Array.isArray(shown.troubles) ? shown.troubles : [];
+    var hosts = list.map(hostOf);
+    for (var at = 0; at < troubles.length; at++) {
+      var one = troubles[at];
+      if (!one || typeof one.text !== "string") continue;
+      if (hosts.length === 0 || hosts.indexOf(lower(one.host)) !== -1) return one.text;
+    }
+    return "";
+  }
+
   function draw() {
     if (shown === null) return;
+    var list = chips();
     updatedEl.textContent = updated(shown.updated);
-    troubleEl.hidden = !shown.trouble;
-    troubleText.textContent = shown.trouble || "";
-    var rows = Array.isArray(shown.rows) ? shown.rows : [];
-    countEl.textContent = String(rows.length);
+    var trouble = troubleOf(list);
+    troubleEl.hidden = !trouble;
+    troubleText.textContent = trouble;
+    drawChips(list);
+    var rows = allRows().filter(function (row) { return within(row.repo, list); });
+    countEl.textContent = rows.length ? String(rows.length) : "";
     rowsEl.replaceChildren();
-    if (rows.length === 0) rowsEl.appendChild(emptyOf("tick", scoped() ? "No reviews asked of you here." : "No reviews asked of you."));
-    drawMine();
+    if (rows.length === 0) rowsEl.appendChild(emptyOf("tick", "Nobody is waiting on a review from you."));
+    drawMine(list);
     rows.forEach(function (row) { rowsEl.appendChild(rowOf(row)); });
+    if (opened()) drawOptions();
     aim();
   }
 
@@ -435,11 +632,15 @@ const SCRIPT = `
     rowsEl.querySelectorAll(".orow").forEach(function (node) {
       if (node.dataset.key === key) found = node;
     });
-    // An overview leaves out other repositories, so a pull request it does
-    // not show is looked for among them all.
-    if (found === null && scoped()) {
-      send({ do: "all" });
-      return;
+    // A pull request the chips leave out brings its repository in as one
+    // more chip.
+    if (found === null) {
+      var list = chips();
+      var hidden = allRows().filter(function (row) { return row.key === key && !within(row.repo, list); })[0];
+      if (hidden) {
+        choose(list.concat([hidden.repo]));
+        return;
+      }
     }
     target = null;
     var at = found || document.getElementById("asks");
@@ -458,11 +659,39 @@ const SCRIPT = `
 
   document.getElementById("refresh").addEventListener("click", function () { send({ do: "refresh" }); });
   document.getElementById("again").addEventListener("click", function () { send({ do: "refresh" }); });
-  document.getElementById("all").addEventListener("click", function () { send({ do: "all" }); });
+  addEl.addEventListener("click", function () { if (opened()) closeMenu(); else openMenu(); });
+  findEl.addEventListener("input", function () { focused = 0; drawOptions(); });
+  menuEl.addEventListener("keydown", function (event) {
+    var count = choices(chips()).length;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu();
+      addEl.focus();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (count === 0) return;
+      focused = (focused + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+      drawOptions();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      var repo = choices(chips())[focused];
+      if (repo !== undefined) toggle(repo);
+    }
+  });
+  document.addEventListener("mousedown", function (event) {
+    if (opened() && !addEl.parentNode.contains(event.target)) closeMenu();
+  });
   setInterval(function () { if (shown !== null) updatedEl.textContent = updated(shown.updated); }, 30000);
 
   if (bridge) {
-    bridge.onContext(scheme);
+    bridge.onContext(function (context) {
+      scheme(context);
+      var now = context && typeof context.session === "string" ? context.session : null;
+      if (now === session) return;
+      session = now;
+      closeMenu();
+      draw();
+    });
     bridge.onTarget(function (value) { if (typeof value === "string") { target = value; aim(); } });
     bridge.onData(function (data) {
       if (data && typeof data === "object" && Array.isArray(data.rows)) { shown = data; draw(); }

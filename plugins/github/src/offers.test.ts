@@ -21,6 +21,7 @@ import {
   targetOf,
   type PageData,
 } from "./offers.js";
+import type { Repo } from "./address.js";
 import { Pauses } from "./pauses.js";
 import { Reviews } from "./reviews.js";
 
@@ -65,6 +66,8 @@ function offers(asked: {
   mineTrouble?: string;
   remaining?: number;
   authFails?: boolean;
+  /** The repositories each session opened pull requests in. */
+  owned?: Record<string, Repo[]>;
 }) {
   const clock = new FakeClock();
   const gh = fakeGh((call) => {
@@ -105,6 +108,7 @@ function offers(asked: {
     clock,
     pauses,
     reviews,
+    owned: (session) => asked.owned?.[session] ?? [],
     remotes: async (cwd) =>
       cwd === API || cwd === HOTFIX
         ? "remote.origin.url git@github.com:orbit/api.git\n"
@@ -216,7 +220,7 @@ it("sends each page its rows, a repository open nowhere as not a project here", 
   });
   await o.opened(API);
   const page = said.pages.get(API)!;
-  expect(page.trouble).toBeNull();
+  expect(page.troubles).toEqual([]);
   expect(page.updated).not.toBeNull();
   expect(page.rows).toEqual([
     {
@@ -239,8 +243,8 @@ it("sends each page its rows, a repository open nowhere as not a project here", 
       draft: true,
     }),
   ]);
-  expect(o.asksFor(API)).toHaveLength(2);
-  expect(o.asksFor("/srv/elsewhere")).toEqual([]);
+  expect(o.asksFor(API, null).map((ask) => ask.key)).toEqual([KEY]);
+  expect(o.asksFor("/srv/elsewhere", null)).toEqual([]);
 });
 
 it("starts a review only through the card, in the repository's project, for a click's id", async () => {
@@ -508,7 +512,12 @@ it("says what stands in the way, keeps what it had, and leaves a rate-limited ho
   asked.trouble = "HTTP 403: API rate limit exceeded";
   await o.refresh();
   const page = said.pages.get(API)!;
-  expect(page.trouble).toMatch(/^Rate limited on github.com/);
+  expect(page.troubles).toEqual([
+    {
+      host: "github.com",
+      text: expect.stringMatching(/^Rate limited on github.com/),
+    },
+  ]);
   expect(page.rows).toHaveLength(1);
   expect(pauses.until("github.com", clock.now())).not.toBeNull();
 
@@ -521,7 +530,7 @@ it("says what stands in the way, keeps what it had, and leaves a rate-limited ho
 
   delete asked.trouble;
   await o.refresh();
-  expect(said.pages.get(API)!.trouble).toBeNull();
+  expect(said.pages.get(API)!.troubles).toEqual([]);
 });
 
 it("sends a page that has loaded what it shows, and a refresh asked from it", async () => {
@@ -558,64 +567,156 @@ it("offers the overview where the repository is on a host gh is signed in to", a
   expect(await out.offers.offered(API)).toBe(false);
 });
 
-it("shows a project's repository alone as its overview, with the user's own pull requests, until asked for all", async () => {
-  const web = { host: "github.com", owner: "orbit", name: "web" };
+const TOOLS = "github.com/acme/tools#9";
+
+it("starts a session's chips at the project's repository and every one it opened a pull request in", async () => {
+  const owned: Record<string, Repo[]> = {
+    s1: [{ host: "github.com", owner: "Orbit", name: "API" }, OTHER],
+  };
+  const { offers: o, said } = offers({
+    nodes: [{ number: 42 }, { number: 9, repo: OTHER }],
+    owned,
+  });
+  await o.start();
+  await o.opened(API);
+  o.told("s1", API, null);
+  o.told("s2", API, null);
+  o.told("w1", WEB, null);
+  expect(said.pages.get(API)?.chips).toEqual({
+    none: ["orbit/api"],
+    sessions: { s1: ["orbit/api", "acme/tools"], s2: ["orbit/api"] },
+  });
+  expect(o.asksFor(API, "s1").map((ask) => ask.key)).toEqual([KEY, TOOLS]);
+  expect(o.asksFor(API, "s2").map((ask) => ask.key)).toEqual([KEY]);
+  expect(o.asksFor(API, null).map((ask) => ask.key)).toEqual([KEY]);
+
+  said.folds.length = 0;
+  owned.s2 = [OTHER];
+  o.changed();
+  expect(said.pages.get(API)?.chips.sessions.s2).toEqual([
+    "orbit/api",
+    "acme/tools",
+  ]);
+  expect(said.folds).toEqual(["s2"]);
+});
+
+it("keeps the chips a page chose for the session on screen, and counts the fold by them, until the session ends", async () => {
+  const { offers: o, said } = offers({
+    nodes: [{ number: 42 }, { number: 9, repo: OTHER }],
+  });
+  await o.start();
+  await o.opened(API);
+  await o.opened(WEB);
+  o.told("s1", API, null);
+  o.told("s2", API, null);
+  o.told("w1", WEB, null);
+  said.folds.length = 0;
+
+  o.message(API, { do: "chips", session: "s1", repos: ["acme/tools"] }, null);
+  expect(said.pages.get(API)?.chips.sessions).toEqual({
+    s1: ["acme/tools"],
+    s2: ["orbit/api"],
+  });
+  expect(o.asksFor(API, "s1").map((ask) => ask.key)).toEqual([TOOLS]);
+  expect(said.folds).toEqual(["s1"]);
+
+  o.message(API, { do: "chips", session: "s1", repos: [] }, null);
+  expect(said.pages.get(API)?.chips.sessions.s1).toEqual([]);
+  expect(o.asksFor(API, "s1")).toHaveLength(2);
+
+  o.message(
+    API,
+    { do: "chips", session: null, repos: ["GHE.example/a/b", "a/b"] },
+    null,
+  );
+  expect(said.pages.get(API)?.chips.none).toEqual(["ghe.example/a/b", "a/b"]);
+  expect(said.pages.get(WEB)?.chips.none).toEqual(["orbit/web"]);
+
+  const before = JSON.stringify(said.pages.get(API));
+  for (const wrong of [
+    { session: "w1", repos: ["acme/tools"] },
+    { session: "nobody", repos: ["acme/tools"] },
+    { session: "s2", repos: ["../tools"] },
+    { session: "s2", repos: ["a/b/c/d"] },
+    { session: "s2", repos: [5] },
+    { session: "s2", repos: "acme/tools" },
+    { session: "s2", repos: Array.from({ length: 51 }, (_, n) => `a/r${n}`) },
+    { session: 7, repos: [] },
+  ]) {
+    o.message(API, { do: "chips", ...wrong }, null);
+  }
+  expect(JSON.stringify(said.pages.get(API))).toBe(before);
+
+  o.ended("s1");
+  o.told("s1", API, null);
+  expect(said.pages.get(API)?.chips.sessions.s1).toEqual(["orbit/api"]);
+});
+
+it("reads the user's own pull requests on every host, and in each chip's repository, once the page is opened", async () => {
   const {
     offers: o,
     said,
     gh,
   } = offers({
-    nodes: [{ number: 42 }, { number: 5, repo: web }],
+    nodes: [{ number: 42 }],
     mine: [
-      node({
-        number: 50,
-        title: "Cache the `token`",
-        checks: [{ name: "lint", conclusion: "FAILURE" }],
-        rollup: "FAILURE",
-      }),
+      node({ number: 50, title: "Cache the `token`" }),
+      node({ number: 3, repo: OTHER }),
     ],
   });
   await o.start();
   await o.opened(API);
-  await o.opened(WEB);
+  o.told("s1", API, null);
   const searches = () =>
     gh.calls
       .map((call) => fieldsOf(call.args).get("q") ?? "")
       .filter((q) => q.includes("author:@me"));
+  await o.schedule.now();
   expect(searches()).toEqual([]);
+  expect(said.pages.get(API)?.mine).toBeNull();
 
-  o.overview(API);
-  expect(said.pages.get(API)).toMatchObject({ repo: "orbit/api", mine: null });
+  o.show(API);
   await settle();
   expect(searches()).toEqual([
+    "is:pr is:open author:@me sort:created-desc",
     "is:pr is:open author:@me repo:orbit/api sort:created-desc",
   ]);
-  const page = said.pages.get(API)!;
-  expect(page.rows.map((row) => row.key)).toEqual([KEY]);
-  expect(page.mine).toMatchObject([
+  expect(said.pages.get(API)?.mine).toMatchObject([
     {
       key: "github.com/orbit/api#50",
+      repo: "orbit/api",
       title: "Cache the 'token'",
-      state: "failed",
-      checks: { failed: 1, passed: 0, running: 0 },
-      summary: "a check failed",
     },
+    { key: "github.com/acme/tools#3", repo: "acme/tools" },
   ]);
-  expect(said.pages.get(WEB)?.repo).toBeUndefined();
-  expect(said.pages.get(WEB)?.rows).toHaveLength(2);
 
-  o.message(API, { do: "open", key: "github.com/orbit/api#50" }, "c1");
+  o.message(API, { do: "open", key: "github.com/acme/tools#3" }, "c1");
   expect(said.urls).toEqual([
     {
       project: API,
       answers: "c1",
-      url: "https://github.com/orbit/api/pull/50",
+      url: "https://github.com/acme/tools/pull/3",
     },
   ]);
 
-  o.message(API, { do: "all" }, null);
-  expect(said.pages.get(API)?.mine).toBeUndefined();
-  expect(said.pages.get(API)?.rows).toHaveLength(2);
+  gh.calls.length = 0;
+  o.message(API, { do: "chips", session: "s1", repos: ["acme/tools"] }, null);
+  await settle();
+  expect(searches()).toEqual([
+    "is:pr is:open author:@me sort:created-desc",
+    "is:pr is:open author:@me repo:orbit/api sort:created-desc",
+    "is:pr is:open author:@me repo:acme/tools sort:created-desc",
+  ]);
+
+  gh.calls.length = 0;
+  o.message(API, { do: "chips", session: "s1", repos: [] }, null);
+  await settle();
+  expect(searches()).toEqual([]);
+  await o.schedule.now();
+  expect(searches()).toEqual([
+    "is:pr is:open author:@me sort:created-desc",
+    "is:pr is:open author:@me repo:orbit/api sort:created-desc",
+  ]);
 });
 
 const authCalls = (gh: { calls: { args: string[] }[] }) =>
@@ -652,29 +753,34 @@ it("keeps what gh last said of its hosts while it cannot say, and withdraws the 
   expect(await o.offered(API)).toBe(false);
 });
 
-it("keeps an overview's repository on its page while a Refresh reads the remotes again", async () => {
+it("keeps the project's repository as a chip while a Refresh reads the remotes again", async () => {
   const { offers: o, said } = offers({ nodes: [{ number: 42 }] });
   await o.start();
   await o.opened(API);
-  o.overview(API);
+  o.show(API);
   await settle();
 
   const reading = o.refresh();
   o.told("s1", API, null);
-  expect(said.pages.get(API)?.repo).toBe("orbit/api");
+  expect(said.pages.get(API)?.chips.sessions.s1).toEqual(["orbit/api"]);
   expect(said.pages.get(API)?.rows).toHaveLength(1);
   await reading;
 });
 
-it("drops a project's overview when it closes", async () => {
-  const { offers: o, said } = offers({ nodes: [] });
+it("forgets a project's chips, and stops reading the user's pull requests for it, when it closes", async () => {
+  const { offers: o, said, gh } = offers({ nodes: [] });
   await o.start();
   await o.opened(API);
-  o.overview(API);
+  o.show(API);
+  o.message(API, { do: "chips", session: null, repos: [] }, null);
   await settle();
   o.closed(API);
+  gh.calls.length = 0;
   await o.opened(API);
-  expect(said.pages.get(API)?.repo).toBeUndefined();
+  expect(said.pages.get(API)?.chips.none).toEqual(["orbit/api"]);
+  expect(
+    gh.calls.filter((call) => call.args.join(" ").includes("author:@me")),
+  ).toEqual([]);
 });
 
 it("says an overview's own search is rate limited, and leaves the host alone", async () => {
@@ -686,9 +792,14 @@ it("says an overview's own search is rate limited, and leaves the host alone", a
   } = offers({ nodes: [], mineTrouble: "API rate limit exceeded" });
   await o.start();
   await o.opened(API);
-  o.overview(API);
+  o.show(API);
   await settle();
-  expect(said.pages.get(API)?.trouble).toMatch(/^Rate limited on github.com/);
+  expect(said.pages.get(API)?.troubles).toEqual([
+    {
+      host: "github.com",
+      text: expect.stringMatching(/^Rate limited on github.com/),
+    },
+  ]);
   const until = pauses.until("github.com", clock.now());
   expect(until).not.toBeNull();
 
@@ -700,7 +811,7 @@ it("leaves a host alone when an overview's own search says few calls are left", 
   const { offers: o, gh, pauses, clock } = offers({ nodes: [], remaining: 5 });
   await o.start();
   await o.opened(API);
-  o.overview(API);
+  o.show(API);
   await settle();
   expect(pauses.until("github.com", clock.now())).toBe(
     Date.parse("2026-11-20T10:40:01Z"),

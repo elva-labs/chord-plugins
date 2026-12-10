@@ -113,6 +113,7 @@ export function node(given: Node): Record<string, unknown> {
     reviewDecision: given.reviewDecision ?? null,
     closedAt: given.closedAt ?? null,
     mergedAt: given.mergedAt ?? null,
+    repository: { name: repo.name, owner: { login: repo.owner } },
     headRepository:
       given.headRepository === undefined
         ? { name: repo.name, owner: { login: repo.owner } }
