@@ -2,6 +2,15 @@ import { expect, it } from "vitest";
 import type { MineRow, PageData, PageRow } from "./offers.js";
 import { page } from "./page.js";
 
+/** An element's place on the page. */
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+}
+
 /** An element as much as the page's script uses of one. */
 class Element {
   children: Element[] = [];
@@ -30,7 +39,14 @@ class Element {
     },
   };
 
+  /** Where it is on the page, as the page measures it. */
+  box: () => Box = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0 });
+
   constructor(public tag: string) {}
+
+  getBoundingClientRect(): Box {
+    return this.box();
+  }
 
   get textContent(): string {
     return this.#text + this.children.map((one) => one.textContent).join("");
@@ -124,6 +140,7 @@ function load() {
     "menu",
     "find",
     "options",
+    "top",
   ]) {
     byId.set(id, new Element("div"));
   }
@@ -134,7 +151,7 @@ function load() {
   add.parentNode = pick;
   menu.hidden = true;
   const away: ((event: { target: unknown }) => void)[] = [];
-  const root = { dataset: {} as Record<string, string> };
+  const root = { dataset: {} as Record<string, string>, clientWidth: 0 };
   const document = {
     documentElement: root,
     getElementById: (id: string) => byId.get(id) ?? null,
@@ -569,6 +586,40 @@ it("keeps the picker's order while it is open, so the keys and the pointer stay 
   ]);
 });
 
+it("keeps the picker's card where it opened while a tick moves the +, and on the page", () => {
+  const { hooks, byId, root } = load();
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/sdk"] } }));
+  const top = byId.get("top") as Element;
+  const add = byId.get("add") as Element;
+  const menu = byId.get("menu") as Element;
+  root.clientWidth = 900;
+  top.box = () => ({ left: 20, top: 10, right: 880, bottom: 34, width: 860 });
+  let plus = 372;
+  add.box = () => ({
+    left: plus,
+    top: 10,
+    right: plus + 22,
+    bottom: 32,
+    width: 22,
+  });
+  menu.box = () => {
+    const left = 20 + Number.parseFloat(menu.style.left ?? "0");
+    return { left, top: 44, right: left + 300, bottom: 364, width: 300 };
+  };
+
+  add.click();
+  expect(menu.style).toMatchObject({ left: "352px", top: "28px" });
+  plus = 612;
+  menu.press("ArrowDown");
+  menu.press("Enter");
+  expect(menu.style).toMatchObject({ left: "352px", top: "28px" });
+
+  menu.press("Escape");
+  add.click();
+  expect(menu.style).toMatchObject({ left: "572px", top: "28px" });
+});
+
 it("keeps the chips of a session the plugin does not know yet as the project's", () => {
   const { hooks, byId, sent } = load();
   hooks.context?.({ session: "new" });
@@ -600,6 +651,10 @@ it("shows the repository of a pull request a notification named that the chips l
   chips.children[0]?.children[1]?.click();
   expect(sent.at(-1)).toEqual({ do: "chips", session: "s1", repos: [] });
   expect(chipsOn(byId)).toEqual(["(All repositories)"]);
+  (byId.get("add") as Element).click();
+  const options = byId.get("options") as Element;
+  options.children[offered(options).indexOf("acme/tools")]?.click();
+  expect(chipsOn(byId)).toEqual(["acme/tools"]);
 
   hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/api"] } }));
   hooks.target?.("pr/b");

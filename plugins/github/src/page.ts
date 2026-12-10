@@ -22,7 +22,7 @@ export function page(): string {
   return `<style>${STYLE}</style>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">${ICONS}</svg>
 <main class="ovw">
-  <div class="ov-top">
+  <div class="ov-top" id="top">
     <h2>Pull requests</h2>
     <span class="fchips"><span id="chips"></span><span class="fpick"><button class="fadd" id="add" type="button" title="Choose repositories" aria-haspopup="menu" aria-expanded="false">${icon("plus")}</button><div class="rmenu" id="menu" role="menu" hidden><label class="find">${icon("search")}<input id="find" type="text" placeholder="Find a repository" autocomplete="off" spellcheck="false"></label><div id="options"></div></div></span></span>
     <span class="upd"><span id="updated"></span><button id="refresh" type="button">${icon("refresh", "i s")}Refresh</button></span>
@@ -106,7 +106,7 @@ button:focus-visible, .ttl:focus-visible { outline: 2px solid var(--accent); out
 svg.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 svg.s { width: 12px; height: 12px; }
 .ovw { padding: 16px 22px 40px; }
-.ov-top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.ov-top { position: relative; display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .ov-top h2 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; flex: none; }
 .ov-top .upd { flex: none; margin-left: auto; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .ov-top .upd button { color: var(--ink-2); display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; }
@@ -122,7 +122,7 @@ svg.s { width: 12px; height: 12px; }
 .ov-top .fchip .clr svg { width: 10px; height: 10px; }
 .ov-top .fchip .clr:hover { background: var(--surface-2); color: var(--accent); }
 .ov-top .fph { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
-.ov-top .fpick { position: relative; display: flex; }
+.ov-top .fpick { display: flex; }
 .ov-top .fadd { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--ink-3); }
 .ov-top .fadd svg { width: 12px; height: 12px; }
 .ov-top .fadd:hover, .ov-top .fadd.open { background: var(--surface-2); color: var(--ink); }
@@ -216,6 +216,7 @@ const SCRIPT = `
   var mineCount = document.getElementById("mine-count");
   var chipsEl = document.getElementById("chips");
   var addEl = document.getElementById("add");
+  var topEl = document.getElementById("top");
   var menuEl = document.getElementById("menu");
   var findEl = document.getElementById("find");
   var optionsEl = document.getElementById("options");
@@ -482,6 +483,9 @@ const SCRIPT = `
     if (!shown.chips || typeof shown.chips !== "object") shown.chips = { none: [], sessions: {} };
     if (key === null) shown.chips.none = list;
     else shown.chips.sessions[key] = list;
+    // Every repository shows the one a notification brought in, which then
+    // has no more reason to be a chip.
+    if (list.length === 0) extra = [];
     send({ do: "chips", session: key, repos: list });
     draw();
   }
@@ -613,16 +617,26 @@ const SCRIPT = `
     findEl.value = "";
     focused = 0;
     order = null;
-    menuEl.style.left = "";
     drawOptions();
     findEl.focus();
-    // A card that would run past the page's right edge moves left.
+    place();
+  }
+
+  // The card hangs from the title row, which no chip moves, under where
+  // the + is when it opens, so a tick that adds or takes away a chip
+  // leaves it where it is. One that would run past the page's right edge
+  // moves left.
+  function place() {
+    if (!topEl.getBoundingClientRect) return;
+    var row = topEl.getBoundingClientRect();
+    var plus = addEl.getBoundingClientRect();
+    var left = plus.left - row.left;
+    menuEl.style.left = left + "px";
+    menuEl.style.top = plus.bottom - row.top + 6 + "px";
     var room = document.documentElement.clientWidth;
-    if (menuEl.getBoundingClientRect && room) {
-      var card = menuEl.getBoundingClientRect();
-      var over = Math.min(card.right - (room - 8), card.left - 8);
-      if (card.width < room && over > 0) menuEl.style.left = -over + "px";
-    }
+    var card = menuEl.getBoundingClientRect();
+    var over = Math.min(card.right - (room - 8), card.left - 8);
+    if (room && card.width < room && over > 0) menuEl.style.left = left - over + "px";
   }
 
   function closeMenu() {

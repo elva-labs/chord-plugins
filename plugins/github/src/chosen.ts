@@ -16,6 +16,9 @@ import { file, writeWhole } from "./store.js";
 export const MAX_CHOSEN = 200;
 /** How long a choice is kept after it was last made or its session seen. */
 export const KEPT_CHOSEN_MS = 30 * 24 * 60 * 60 * 1000;
+/** How stale a running session's choice may grow before it is marked
+    used again, which bounds how often the file is written for it. */
+export const FRESH_CHOSEN_MS = 24 * 60 * 60 * 1000;
 
 /** One choice: the repositories, and when it was last made or used. */
 interface Choice {
@@ -79,6 +82,19 @@ export class Chosen {
     if (had === undefined) return false;
     had.at = now;
     return true;
+  }
+
+  /** Sessions are still running, so their choices are in use. Marks
+      those not marked for a day, and answers whether there were any. */
+  using(sessions: Iterable<string>, now: number): boolean {
+    let marked = false;
+    for (const session of sessions) {
+      const had = this.#sessions.get(session);
+      if (had === undefined || now - had.at < FRESH_CHOSEN_MS) continue;
+      had.at = now;
+      marked = true;
+    }
+    return marked;
   }
 
   /** Lets go of what is past keeping. */

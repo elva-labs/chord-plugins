@@ -648,6 +648,9 @@ export class Offers {
       leaving out the hosts that are rate limited. */
   async #read(): Promise<Outcome> {
     let now = this.#now();
+    if (this.#chosen.using(this.#sessions.keys(), now)) {
+      void this.#chosen.save().catch(() => undefined);
+    }
     await this.#placeAll();
     const hosts = await this.#searched(now);
     for (const host of [...this.#hosts.keys()]) {

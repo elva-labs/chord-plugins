@@ -2,7 +2,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { Chosen, KEPT_CHOSEN_MS, MAX_CHOSEN } from "./chosen.js";
+import {
+  Chosen,
+  FRESH_CHOSEN_MS,
+  KEPT_CHOSEN_MS,
+  MAX_CHOSEN,
+} from "./chosen.js";
 
 const NOW = Date.parse("2026-12-10T10:00:00Z");
 const valid = (repo: string) => /^[a-z]+\/[a-z]+$/.test(repo);
@@ -80,4 +85,21 @@ it("lets go of a choice not used for a month, and of the oldest past the cap", (
   }
   expect(chosen.ofSession("used")).toBeNull();
   expect(chosen.ofSession("s0")).toEqual([]);
+});
+
+it("keeps the choice of a session that runs for longer than a month, marking it once a day", () => {
+  const chosen = new Chosen(join(dir, "chips.json"));
+  chosen.setSession("long", ["orbit/api"], NOW);
+  chosen.setSession("gone", [], NOW);
+  expect(chosen.using(["long", "nobody"], NOW + FRESH_CHOSEN_MS - 1)).toBe(
+    false,
+  );
+  let at = NOW;
+  while (at < NOW + KEPT_CHOSEN_MS) {
+    at += FRESH_CHOSEN_MS;
+    expect(chosen.using(["long"], at)).toBe(true);
+  }
+  chosen.prune(at);
+  expect(chosen.ofSession("long")).toEqual(["orbit/api"]);
+  expect(chosen.ofSession("gone")).toBeNull();
 });
