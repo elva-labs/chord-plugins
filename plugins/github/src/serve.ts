@@ -27,6 +27,7 @@ import {
   VIEW,
 } from "./app.js";
 import { gh } from "./gh.js";
+import { Chosen } from "./chosen.js";
 import { Offers } from "./offers.js";
 import { page } from "./page.js";
 import { Pauses } from "./pauses.js";
@@ -48,7 +49,10 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     clock,
     pauses,
     out: {
-      fold: (project, session) => void p.refresh(SECTION, project, session),
+      fold: (project, session) => {
+        void p.refresh(SECTION, project, session);
+        offers.changed();
+      },
       mark: (project, session, tally) =>
         p.mark(project, session, markOf(tally)),
       notify: (project, session, text) => p.notify(project, text, session),
@@ -61,6 +65,8 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     clock,
     pauses,
     reviews: new Reviews(),
+    chosen: new Chosen(),
+    owned: (session) => watch.viewOf(session).lines.map((line) => line.pull),
     out: {
       notify: (project, text, target) => p.notify(project, text, null, target),
       fold: (project, session) => void p.refresh(SECTION, project, session),
@@ -92,7 +98,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
         ? []
         : [
             ...reviewRows(offers.reviewedBy(session)),
-            ...askRows(offers.asksFor(project)),
+            ...askRows(offers.asksFor(project, session)),
           ]),
     ],
   });
@@ -122,7 +128,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
   // before what it shows is sent.
   p.action(SECTION, VIEW, ({ project }) => {
     p.view(project, { html: page(), open: true });
-    offers.everything(project);
+    offers.show(project);
   });
 
   p.palette(
@@ -133,7 +139,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     },
     ({ project }) => {
       p.view(project, { html: page(), open: true });
-      offers.overview(project);
+      offers.show(project);
     },
   );
 

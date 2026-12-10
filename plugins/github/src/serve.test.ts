@@ -278,7 +278,45 @@ it("offers the reviews asked of you on the page, starts one through the app's ca
     (line) => line.type === "view_data" && line.data.mine?.length === 1,
     opened.at,
   );
-  expect(overview.line.data.repo).toBe("orbit/api");
+  expect(overview.line.data.chips).toEqual({
+    none: ["orbit/api"],
+    sessions: {},
+  });
+  expect(overview.line.data.mine[0].repo).toBe("orbit/api");
+
+  const asks = (line: any) =>
+    line.rows.find((row: any) => row.id === "asks") ?? null;
+  app.send({
+    type: "session",
+    event: "started",
+    id: "s1",
+    project: repo,
+    cwd: repo,
+  });
+  const counted = await app.find(
+    (line) =>
+      line.type === "section" && line.session === "s1" && asks(line) !== null,
+    overview.at,
+  );
+  expect(asks(counted.line).label).toBe("1 review asked of you");
+  app.send({
+    type: "view_message",
+    project: repo,
+    payload: { do: "chips", session: "s1", repos: ["acme/tools"] },
+  });
+  const kept = await app.find(
+    (line) =>
+      line.type === "view_data" &&
+      line.data.chips.sessions.s1?.[0] === "acme/tools",
+    counted.at,
+  );
+  expect(kept.line.data.rows).toHaveLength(1);
+  const narrowed = await app.find(
+    (line) =>
+      line.type === "section" && line.session === "s1" && asks(line) === null,
+    counted.at,
+  );
+  expect(narrowed.line.rows).toEqual([]);
 
   app.send({
     type: "action",
@@ -288,13 +326,12 @@ it("offers the reviews asked of you on the page, starts one through the app's ca
     row: null,
     input: {},
     project: repo,
-    session: null,
+    session: "s1",
   });
-  const everything = await app.find(
-    (line) => line.type === "view_data" && line.data.repo === undefined,
-    overview.at,
+  await app.find(
+    (line) => line.type === "view" && line.open === true,
+    narrowed.at,
   );
-  expect(everything.line.data.mine).toBeUndefined();
 
   app.send({
     type: "view_message",

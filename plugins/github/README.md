@@ -96,7 +96,9 @@ one line; clicking it opens the page at that pull request. The asks the
 plugin finds when it starts are not told.
 
 A session's fold has a row, "N reviews asked of you", whose View opens the
-page, while the session's project is a repository on a host searched. A
+page, while the session's project is a repository on a host searched. It
+counts the reviews asked in the repositories of the session's chips, as
+the page below shows them, and every review asked when it has none. A
 review session has a row for the pull request it reviews, and the line
 beside the title says reviewing.
 
@@ -142,18 +144,31 @@ pull requests.
 ## Pull request overview
 
 **Pull request overview** in the app's command palette opens the page for
-the project, showing its repository alone: your open pull requests there,
-the newest 30, then the reviews asked of you there. Each of yours has its
-title, branch, checks, reviewers and a few words on how it stands, and
-opens on GitHub. The reviews asked are those the search above found for the
-host. The command is offered where the project's repository is on a host
-`gh` is signed in to, which an expired token still counts as. Signing in to
-a GitHub Enterprise host brings the command only after a read, and nothing
-reads on a timer while no open project is on a host that is searched, so
-use Refresh then.
+the project, as View on a fold's row does: your open pull requests, then
+the reviews asked of you. Each of yours has its title, repository, branch,
+checks, reviewers and a few words on how it stands, and opens on GitHub.
+The reviews asked are those the search above found. The command is offered
+where the project's repository is on a host `gh` is signed in to, which an
+expired token still counts as. Signing in to a GitHub Enterprise host
+brings the command only after a read, and nothing reads on a timer while
+no open project is on a host that is searched, so use Refresh then.
 
-Show all repositories, a View row in a fold, and a notification for a pull
-request the overview leaves out bring back every repository.
+A row of repository chips beside the title keeps the page to those
+repositories. They are the chips of the session on screen, and start as
+the project's repository, while its host is one searched, and every
+repository the session opened a pull request in. A chip's cross takes it
+away, and the "+" opens a picker of the repositories with a pull request
+on the page, the chosen ones first, where typing narrows the list and a
+click or Enter ticks or unticks one; the list keeps its order while it is
+open, and Escape or a click away closes it. With no chips the page shows
+every repository. What a session chose is kept for it, across a session
+put away and a restart of the plugin or the app, and a pull request it
+opens later adds no chip once it has chosen. While none of the project's
+sessions is on screen, the page has the project's own chips, starting as
+its repository. A notification for a pull request the chips leave out
+shows its repository as one more chip on the page, which is not kept and
+goes when another session comes on screen. A problem on a host shows on
+the page only while a chip is on that host, or while there are no chips.
 
 ## When it reads
 
@@ -174,9 +189,10 @@ opens and on the page's Refresh. A rate limit is the host's, so a host
 paused for one waits for both, and Refresh or Try again on the page lifts
 the pause for both.
 
-Your own pull requests are searched with the reviews asked, one more
-GraphQL call per repository whose overview is open, until its page shows
-all repositories again or the project closes.
+Your own pull requests are searched with the reviews asked once a
+project's page has been opened, until the project closes: the newest 30 on
+each searched host, one more GraphQL call a host, and the newest 30 in
+each repository that is a chip of such a page, one call a repository.
 
 ## Hosts
 
@@ -220,5 +236,8 @@ the agent.
 session owns, keyed by the agent's session id, so they outlast the plugin
 and the app. A pull request merged or closed three days ago goes, so does a
 session not seen for a month, and past 200 sessions or 50 pull requests a
-session the oldest go first. `WORKBENCH_GITHUB_HOME` puts that directory
-under a home of its own, which is what the tests use.
+session the oldest go first. The chips chosen are in `chips.json` beside
+it, by session id and by project, until a month after a choice was last
+made or its session last seen, and at most 200 of each.
+`WORKBENCH_GITHUB_HOME` puts that directory under a home of its own, which
+is what the tests use.

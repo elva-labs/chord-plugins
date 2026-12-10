@@ -8,16 +8,20 @@
  * is not, and a review asked again goes to the session that did the first
  * one. While a start or a line for a pull request waits on its answer,
  * another click on it does nothing. gh, git, the clock and the app are all
- * handed in, so a test can stand in for each. A project's page shows the
- * reviews asked on every host, or, once its overview is opened, those of
- * the project's repository and the user's own open pull requests there.
+ * handed in, so a test can stand in for each. A project's page is sent
+ * every review asked and, once it has been opened, the user's own open
+ * pull requests, with the repositories each of the project's sessions
+ * chose to see. Until a session chooses, it sees the project's repository
+ * and every repository it opened a pull request in, and that choice is
+ * what its fold counts too.
  */
 
 import type { StartOptions } from "@elva-labs/workbench-plugin";
 import { repoKey, type Repo } from "./address.js";
 import { timeOf } from "./app.js";
 import type { Gh, Trouble } from "./gh.js";
-import { readMine, type Mine } from "./mine.js";
+import type { Chosen } from "./chosen.js";
+import { readMine, type Mine, type Scope } from "./mine.js";
 import type { Pauses } from "./pauses.js";
 import { placeOf, type Place, type Remotes } from "./place.js";
 import {
@@ -69,6 +73,10 @@ export interface OfferNeeds {
   pauses: Pauses;
   reviews: Reviews;
   out: OfferOut;
+  /** The repositories a session opened pull requests in. */
+  owned?: (session: string) => Repo[];
+  /** The chips chosen by hand, kept on disk. */
+  chosen: Chosen;
 }
 
 /** Where a review asked stands. */
@@ -101,6 +109,8 @@ export interface MineRow {
   key: string;
   title: string;
   url: string;
+  /** Its repository, named as a review asked names its own. */
+  repo: string;
   number: number;
   /** The branch it comes from. */
   head: string;
@@ -112,16 +122,31 @@ export interface MineRow {
   summary: string;
 }
 
-/** What a project's page shows. */
+/** What stands in the way on one host, in a few words. */
+export interface HostTrouble {
+  host: string;
+  text: string;
+}
+
+/** The repositories the page shows, named as its rows name them. None
+    shows every repository. */
+export interface Chips {
+  /** While no session of the project is on screen. */
+  none: string[];
+  /** For each of the project's sessions, by id. */
+  sessions: Record<string, string[]>;
+}
+
+/** What a project's page is sent. It holds every repository's rows, and
+    the page shows those of the chips of the session on screen. */
 export interface PageData {
   updated: number | null;
-  trouble: string | null;
+  troubles: HostTrouble[];
   rows: PageRow[];
-  /** The one repository shown, when the page is a project's overview. */
-  repo?: string;
-  /** The user's own open pull requests there, or null while they have not
-      been read. Only an overview has it. */
-  mine?: MineRow[] | null;
+  /** The user's own open pull requests, or null while they have not been
+      read. */
+  mine: MineRow[] | null;
+  chips: Chips;
 }
 
 /** The longest a notification's target may be, in bytes. */
@@ -147,7 +172,8 @@ type Read =
   | { host: string; paused: Trouble }
   | { host: string; answer: Asks | { trouble: Trouble } };
 
-/** The user's own pull requests in one repository, as last read. */
+/** The user's own pull requests in one repository or on one host, as
+    last read. */
 interface Own {
   pulls: Pull[] | null;
   trouble: Trouble | null;
@@ -166,14 +192,16 @@ export class Offers {
   readonly #pauses: Pauses;
   readonly #reviews: Reviews;
   readonly #out: OfferOut;
+  readonly #owned: (session: string) => Repo[];
   /** The open projects, in the order the app told them. */
   readonly #projects: string[] = [];
   readonly #places = new Map<string, Place | null>();
   readonly #hosts = new Map<string, Host>();
-  /** The projects whose page is an overview of their repository. */
-  readonly #overviews = new Set<string>();
-  /** The user's pull requests in the overviews' repositories, by
-      repository key. */
+  /** The projects whose page has been opened. */
+  readonly #opened = new Set<string>();
+  readonly #chosen: Chosen;
+  /** The user's pull requests, by the key of the repository searched or
+      by the host searched whole. */
   readonly #own = new Map<string, Own>();
   /** The hosts looked at once already, whose new asks are told. */
   readonly #looked = new Set<string>();
@@ -208,12 +236,18 @@ export class Offers {
     this.#pauses = needs.pauses;
     this.#reviews = needs.reviews;
     this.#out = needs.out;
+    this.#owned = needs.owned ?? (() => []);
+    this.#chosen = needs.chosen;
     this.schedule = new Schedule(needs.clock, () => this.#read());
   }
 
-  /** Reads the review sessions kept on disk. */
+  /** Reads the review sessions and the chosen chips kept on disk. */
   async start(): Promise<void> {
-    await this.#reviews.load(this.#clock.now());
+    const now = this.#clock.now();
+    await Promise.all([
+      this.#reviews.load(now),
+      this.#chosen.load(now, (repo) => repoOfShown(repo) !== null),
+    ]);
   }
 
   /** Stops the timer. */
@@ -234,7 +268,7 @@ export class Offers {
     if (at !== -1) this.#projects.splice(at, 1);
     this.#places.delete(project);
     this.#pages.delete(project);
-    this.#overviews.delete(project);
+    this.#opened.delete(project);
   }
 
   /** Whether a project's overview is offered: its repository is on a host
@@ -248,20 +282,49 @@ export class Offers {
     return (await this.#signedIn(this.#now())).has(place.base.host);
   }
 
-  /** Makes a project's page the overview of its repository, and reads at
-      once. */
-  overview(project: string): void {
-    this.#overviews.add(project);
+  /** A project's page is opened: it is sent what it shows, and the user's
+      own pull requests are read at once and from then on. */
+  show(project: string): void {
+    const first = !this.#opened.has(project);
+    this.#opened.add(project);
     this.#pages.delete(project);
     this.#page(project);
-    void this.schedule.now();
+    if (first) void this.schedule.now();
   }
 
-  /** Makes a project's page show the reviews asked in every repository. */
-  everything(project: string): void {
-    this.#overviews.delete(project);
-    this.#pages.delete(project);
-    this.#page(project);
+  /** Something a session's chips start from may have changed, such as a
+      pull request it opened. */
+  changed(): void {
+    this.#send();
+  }
+
+  /** The repositories a session's page shows and its fold counts: those
+      chosen by hand, or else the project's repository, while it is on a
+      host searched, and every one the session opened a pull request in.
+      With no session, the project's page while none of its sessions is on
+      screen. None is every repository. */
+  chipsOf(project: string, session: string | null): Repo[] {
+    const chosen =
+      session === null
+        ? this.#chosen.ofProject(project)
+        : this.#chosen.ofSession(session);
+    if (chosen !== null) {
+      return chosen
+        .map(repoOfShown)
+        .filter((repo): repo is Repo => repo !== null);
+    }
+    const base = this.#places.get(project)?.base;
+    const repos = [
+      ...(base && this.#hosts.has(base.host) ? [base] : []),
+      ...(session === null ? [] : this.#owned(session)),
+    ];
+    const seen = new Set<string>();
+    return repos.filter((repo) => {
+      const key = repoKey(repo);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   /** Searches every host again at once, a rate-limited one too, reading
@@ -287,6 +350,9 @@ export class Offers {
     if (key !== null && this.#reviews.started(key, id, project, this.#now())) {
       void this.#reviews.save().catch(() => undefined);
     }
+    if (this.#chosen.seen(id, this.#now())) {
+      void this.#chosen.save().catch(() => undefined);
+    }
     this.#send();
   }
 
@@ -307,15 +373,21 @@ export class Offers {
       .sort((a, b) => b.at - a.at);
   }
 
-  /** The asks a session's fold counts: every one, while its project is a
-      checkout of a repository on a host searched. */
-  asksFor(project: string): Asked[] {
+  /** The asks a session's fold counts, while its project is a checkout of
+      a repository on a host searched: those in the session's chips, or
+      every one when it has none. */
+  asksFor(project: string, session: string | null): Asked[] {
     const place = this.#places.get(project);
     if (place === undefined || place === null) return [];
     const searched = [place.base, ...place.remotes].some((repo) =>
       this.#hosts.has(repo.host),
     );
-    return searched ? this.asks() : [];
+    if (!searched) return [];
+    const chips = new Set(this.chipsOf(project, session).map(repoKey));
+    const asks = this.asks();
+    return chips.size === 0
+      ? asks
+      : asks.filter((ask) => chips.has(repoKey(ask)));
   }
 
   /** The review asked of a pull request, by key, or null. */
@@ -361,13 +433,20 @@ export class Offers {
     return review.live ? "reviewing" : "ready";
   }
 
-  /** What a project's page shows. */
+  /** What a project's page is sent. */
   dataOf(project: string): PageData {
-    if (this.#overviews.has(project)) return this.#overviewOf(project);
+    const sessions: Record<string, string[]> = {};
+    for (const [id, of] of this.#sessions) {
+      if (of === project) {
+        sessions[id] = this.chipsOf(project, id).map(shownAs);
+      }
+    }
     return {
       updated: this.#updated,
-      trouble: this.#troubleText(),
+      troubles: this.#troubles(),
       rows: this.asks().map((ask) => this.#rowOf(ask, project)),
+      mine: this.#mine(),
+      chips: { none: this.chipsOf(project, null).map(shownAs), sessions },
     };
   }
 
@@ -385,8 +464,8 @@ export class Offers {
       void this.refresh();
       return;
     }
-    if (verb === "all") {
-      this.everything(project);
+    if (verb === "chips") {
+      this.#choose(project, payload);
       return;
     }
     if (id === null || typeof key !== "string") return;
@@ -446,6 +525,34 @@ export class Offers {
     this.#send();
   }
 
+  /** Keeps the repositories a page chose for the session on screen, or
+      for the project while none of its sessions is. A session not of the
+      project, or a list that does not name repositories, is ignored. */
+  #choose(project: string, payload: object): void {
+    const { session, repos } = payload as {
+      session?: unknown;
+      repos?: unknown;
+    };
+    if (session !== null && typeof session !== "string") return;
+    if (session !== null && this.#sessions.get(session) !== project) return;
+    if (!Array.isArray(repos) || repos.length > CHIPS_MAX) return;
+    const chosen: Repo[] = [];
+    for (const one of repos) {
+      const repo = typeof one === "string" ? repoOfShown(one) : null;
+      if (repo === null) return;
+      if (!chosen.some((had) => repoKey(had) === repoKey(repo))) {
+        chosen.push(repo);
+      }
+    }
+    const shown = chosen.map(shownAs);
+    if (session === null) this.#chosen.setProject(project, shown, this.#now());
+    else this.#chosen.setSession(session, shown, this.#now());
+    void this.#chosen.save().catch(() => undefined);
+    this.#send();
+    const unread = chosen.some((repo) => !this.#own.has(repoKey(repo)));
+    if (this.#opened.has(project) && unread) void this.schedule.now();
+  }
+
   /** Asks to start a review, in the project whose page asked when its
       repository is the pull request's. */
   #start(ask: Asked, id: string, again: boolean, asked: string): void {
@@ -496,30 +603,18 @@ export class Offers {
     };
   }
 
-  #overviewOf(project: string): PageData {
-    const place = this.#places.get(project);
-    if (!place) {
-      return {
-        updated: this.#updated,
-        trouble: null,
-        rows: [],
-        repo: "",
-        mine: place === null ? [] : null,
-      };
+  /** The user's own pull requests read, each once, or null while none
+      have been read. */
+  #mine(): MineRow[] | null {
+    const reads = [...this.#own.values()].filter((own) => own.pulls !== null);
+    if (reads.length === 0) return null;
+    const rows = new Map<string, MineRow>();
+    for (const own of reads) {
+      for (const pull of own.pulls ?? []) {
+        if (!rows.has(pull.key)) rows.set(pull.key, mineRowOf(pull));
+      }
     }
-    const key = repoKey(place.base);
-    const own = this.#own.get(key);
-    const trouble =
-      this.#hosts.get(place.base.host)?.trouble ?? own?.trouble ?? null;
-    return {
-      updated: this.#updated,
-      trouble: trouble === null ? null : troubleText(trouble),
-      rows: this.asks()
-        .filter((ask) => repoKey(ask) === key)
-        .map((ask) => this.#rowOf(ask, project)),
-      repo: shownAs(place.base),
-      mine: own?.pulls?.map(mineRowOf) ?? null,
-    };
+    return [...rows.values()];
   }
 
   /** One of the user's own pull requests read, by key, or null. */
@@ -531,11 +626,18 @@ export class Offers {
     return null;
   }
 
-  #troubleText(): string | null {
-    for (const host of this.#hosts.values()) {
-      if (host.trouble !== null) return troubleText(host.trouble);
-    }
-    return null;
+  /** What stands in the way on each host, once a host, the search of
+      the reviews asked first. */
+  #troubles(): HostTrouble[] {
+    const troubles = new Map<string, string>();
+    const add = (trouble: Trouble | null, host: string): void => {
+      if (trouble !== null && !troubles.has(host)) {
+        troubles.set(host, troubleText(trouble));
+      }
+    };
+    for (const [host, one] of this.#hosts) add(one.trouble, host);
+    for (const [key, own] of this.#own) add(own.trouble, hostOfOwn(key));
+    return [...troubles].map(([host, text]) => ({ host, text }));
   }
 
   #now(): number {
@@ -546,6 +648,9 @@ export class Offers {
       leaving out the hosts that are rate limited. */
   async #read(): Promise<Outcome> {
     let now = this.#now();
+    if (this.#chosen.using(this.#sessions.keys(), now)) {
+      void this.#chosen.save().catch(() => undefined);
+    }
     await this.#placeAll();
     const hosts = await this.#searched(now);
     for (const host of [...this.#hosts.keys()]) {
@@ -633,25 +738,38 @@ export class Offers {
     };
   }
 
-  /** Searches the user's pull requests in each overview's repository that
-      is on a searched host. */
+  /** While a page has been opened, searches the user's pull requests on
+      every searched host, and in each repository that is a chip of such
+      a page, so a chip's are read in full however many there are
+      elsewhere. What was read of a search no longer made goes. */
   #readOwn(hosts: ReadonlySet<string>, now: number): Promise<OwnRead[]> {
-    const repos = new Map<string, Repo>();
-    for (const project of this.#overviews) {
-      const base = this.#places.get(project)?.base;
-      if (base && hosts.has(base.host)) repos.set(repoKey(base), base);
+    const scopes = new Map<string, Scope>();
+    for (const project of this.#opened) {
+      if (!this.#projects.includes(project)) continue;
+      for (const host of hosts) scopes.set(host, { host });
+      const ids = [...this.#sessions]
+        .filter(([, of]) => of === project)
+        .map(([id]) => id);
+      for (const session of [null, ...ids]) {
+        for (const repo of this.chipsOf(project, session)) {
+          if (hosts.has(repo.host)) scopes.set(repoKey(repo), repo);
+        }
+      }
+    }
+    for (const key of [...this.#own.keys()]) {
+      if (!scopes.has(key)) this.#own.delete(key);
     }
     return Promise.all(
-      [...repos].map(async ([key, repo]): Promise<OwnRead> => {
-        const until = this.#pauses.until(repo.host, now);
+      [...scopes].map(async ([key, scope]): Promise<OwnRead> => {
+        const until = this.#pauses.until(scope.host, now);
         if (until !== null) {
-          const paused: Trouble = { kind: "limited", host: repo.host, until };
-          return { key, host: repo.host, answer: { trouble: paused } };
+          const paused: Trouble = { kind: "limited", host: scope.host, until };
+          return { key, host: scope.host, answer: { trouble: paused } };
         }
         return {
           key,
-          host: repo.host,
-          answer: await readMine(this.#gh, repo).catch(failed(repo.host)),
+          host: scope.host,
+          answer: await readMine(this.#gh, scope).catch(failed(scope.host)),
         };
       }),
     );
@@ -705,7 +823,7 @@ export class Offers {
   #send(): void {
     for (const [session, project] of this.#sessions) {
       const shown = JSON.stringify([
-        this.asksFor(project).map((ask) => [ask.key, ask.author]),
+        this.asksFor(project, session).map((ask) => [ask.key, ask.author]),
         this.reviewedBy(session).map((ask) => [ask.key, ask.title, ask.url]),
       ]);
       if (this.#folds.get(session) === shown) continue;
@@ -792,18 +910,47 @@ export class Offers {
   }
 }
 
-/** What came of one repository's search of the user's pull requests. */
+/** What came of one search of the user's pull requests. */
 interface OwnRead {
   key: string;
   host: string;
   answer: Mine | { trouble: Trouble };
 }
 
+/** The most chips a page may choose. */
+export const CHIPS_MAX = 50;
+
 /** A repository as the page names it: `owner/name`, with its host when
     that is not github.com. */
-function shownAs(repo: Repo): string {
+export function shownAs(repo: Repo): string {
   const named = `${repo.owner}/${repo.name}`;
   return repo.host === "github.com" ? named : `${repo.host}/${named}`;
+}
+
+const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/i;
+const PART = /^[a-z0-9._-]{1,100}$/i;
+
+/** The repository a page names, or null for a name that is not one. */
+export function repoOfShown(shown: string): Repo | null {
+  const parts = shown.split("/");
+  if (parts.length !== 2 && parts.length !== 3) return null;
+  const [host, owner, name] =
+    parts.length === 2 ? ["github.com", ...parts] : parts;
+  if (host === undefined || owner === undefined || name === undefined) {
+    return null;
+  }
+  if (host.length > 100 || !HOST.test(host)) return null;
+  if (!PART.test(owner) || !PART.test(name)) return null;
+  if ([owner, name].some((part) => part === "." || part === "..")) {
+    return null;
+  }
+  return { host: host.toLowerCase(), owner, name };
+}
+
+/** The host of a search of the user's pull requests, by its key: the host
+    itself, or the first part of a repository's key. */
+function hostOfOwn(key: string): string {
+  return key.split("/")[0] ?? key;
 }
 
 function countsOf(pull: Pick<Pull, "checks">): PageRow["checks"] {
@@ -821,6 +968,7 @@ function mineRowOf(pull: Pull): MineRow {
     key: pull.key,
     title: pull.title,
     url: pull.url,
+    repo: shownAs(pull),
     number: pull.number,
     head: pull.head,
     draft: pull.draft,
