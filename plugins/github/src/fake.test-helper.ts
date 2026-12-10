@@ -42,6 +42,7 @@ export function pull(over: Partial<Pull> = {}): Pull {
     asked: [],
     closedAt: null,
     comments: [],
+    commentCount: over.comments?.length ?? 0,
     mergedBy: null,
     closedBy: null,
     ...over,
@@ -97,6 +98,7 @@ export interface Node {
     state: string;
     submittedAt: string;
     comments?: number;
+    bot?: boolean;
   }[];
   /** The conversation's comments. */
   comments?: {
@@ -105,6 +107,8 @@ export interface Node {
     bot?: boolean;
     createdAt: string;
   }[];
+  /** How many comments the conversation holds, when more than are given. */
+  commentCount?: number;
   mergedBy?: { login: string; name?: string } | null;
   closedBy?: { login: string; name?: string } | null;
   asked?: ({ login: string; name?: string } | { team: string })[];
@@ -151,11 +155,14 @@ export function node(given: Node): Record<string, unknown> {
       nodes: (given.reviews ?? []).map((one) => ({
         state: one.state,
         submittedAt: one.submittedAt,
-        author: { login: one.login, name: one.name ?? null },
+        author: one.bot
+          ? { __typename: "Bot", login: one.login }
+          : { __typename: "User", login: one.login, name: one.name ?? null },
         comments: { totalCount: one.comments ?? 0 },
       })),
     },
     comments: {
+      totalCount: given.commentCount ?? (given.comments ?? []).length,
       nodes: (given.comments ?? []).map((one) => ({
         createdAt: one.createdAt,
         author: one.bot

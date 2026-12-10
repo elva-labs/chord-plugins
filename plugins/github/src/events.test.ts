@@ -14,6 +14,7 @@ function review(
   state: string,
   at = NOW,
   comments = 0,
+  bot = false,
 ): Pull["reviews"][number] {
   return {
     login,
@@ -21,6 +22,7 @@ function review(
     state,
     at,
     comments,
+    bot,
   };
 }
 
@@ -171,6 +173,56 @@ it("tells a conflict when GitHub goes from mergeable to conflicting, past an unk
   expect(reads).toEqual([
     [],
     [{ kind: "conflict", base: "main", moved: "9c1e07a" }],
+    [],
+  ]);
+});
+
+it("tells a conflict found after an unknown start", () => {
+  const { start, reads } = watched([
+    { mergeable: "UNKNOWN", baseOid: "1111111aaa" },
+    { mergeable: "UNKNOWN", baseOid: "9c1e07a5ff" },
+    { mergeable: "CONFLICTING", baseOid: "9c1e07a5ff" },
+    { mergeable: "CONFLICTING", baseOid: "9c1e07a5ff" },
+  ]);
+  expect(start).toEqual([]);
+  expect(reads).toEqual([
+    [],
+    [{ kind: "conflict", base: "main", moved: null }],
+    [],
+  ]);
+});
+
+it("counts a bot's review with the bots' comments, not by name", () => {
+  const { reads } = watched([
+    { comments: [comment("maria", NOW)] },
+    {
+      reviews: [review("copilot", "COMMENTED", NOW + 1, 9, true)],
+      comments: [comment("maria", NOW), comment("maria", NOW + 2)],
+    },
+  ]);
+  expect(reads).toEqual([
+    [{ kind: "comments", count: 2, people: ["Maria Lind"], bots: 1 }],
+  ]);
+  expect(
+    noticeOf(
+      { host: "github.com", owner: "orbit", name: "api", number: 42 },
+      reads[0] ?? [],
+      null,
+    ).split("\n")[0],
+  ).toBe("#42 in orbit/api: 2 new comments, from Maria Lind and a bot.");
+});
+
+it("counts the comments past the newest read when more came than are read", () => {
+  const many = Array.from({ length: 20 }, (_, at) =>
+    comment("maria", NOW + 10 + at),
+  );
+  const { reads } = watched([
+    { comments: [comment("maria", NOW)], commentCount: 5 },
+    { comments: many, commentCount: 35 },
+    { comments: many, commentCount: 35 },
+  ]);
+  expect(reads).toEqual([
+    [{ kind: "comments", count: 30, people: ["Maria Lind"], bots: 0 }],
     [],
   ]);
 });

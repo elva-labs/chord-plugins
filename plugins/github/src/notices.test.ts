@@ -20,6 +20,7 @@ function review(
     state,
     at,
     comments: 0,
+    bot: false,
   };
 }
 

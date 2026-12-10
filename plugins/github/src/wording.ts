@@ -115,16 +115,11 @@ function factOf(event: Event): string {
     }
     case "comments": {
       const from = event.people.map(cleaned);
-      if (from.length === 0) {
-        const who = event.bots === 1 ? "a bot" : "bots";
-        return `${plural(event.count, "new comment")}, from ${who}`;
-      }
       if (event.bots > 0) {
-        from.push(
-          event.bots === 1 ? "one from a bot" : `${event.bots} from bots`,
-        );
+        from.push(event.bots === 1 ? "a bot" : `${event.bots} bots`);
       }
-      return `${plural(event.count, "new comment")}, from ${listed(from)}`;
+      const what = plural(event.count, "new comment");
+      return from.length === 0 ? what : `${what}, from ${listed(from)}`;
     }
     case "conflict": {
       const base = cleaned(event.base);

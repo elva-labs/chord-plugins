@@ -28,6 +28,8 @@ export interface Review {
   at: number;
   /** How many inline comments it holds. */
   comments: number;
+  /** Whether a bot gave it. */
+  bot: boolean;
 }
 
 /** Someone on GitHub: their login, and their name or else the login. */
@@ -71,6 +73,8 @@ export interface Pull extends PullRef {
   closedAt: number | null;
   /** The newest comments of its conversation, oldest first. */
   comments: Comment[];
+  /** How many comments its conversation holds in all. */
+  commentCount: number;
   /** Who merged it, or who closed it last, when that is known. */
   mergedBy: Person | null;
   closedBy: Person | null;
@@ -103,6 +107,9 @@ export interface Read {
   /** How many calls are left, and when that count starts again, in
       milliseconds since the epoch. */
   rate: { remaining: number; resetAt: number } | null;
+  /** What the answer's errors said, as one line, such as why a pull
+      request asked for is not in `pulls`. */
+  said: string;
 }
 
 /** How many pull requests a branch is looked up for. */
@@ -143,10 +150,10 @@ export const PULL = `fragment pull on PullRequest {
   } } }
   latestReviews(first: 30) { nodes {
     state submittedAt
-    author { login ... on User { name } }
+    author { __typename login ... on User { name } }
     comments { totalCount }
   } }
-  comments(last: ${COMMENTS}) { nodes {
+  comments(last: ${COMMENTS}) { totalCount nodes {
     createdAt
     author { __typename login ... on User { name } }
   } }
@@ -195,7 +202,7 @@ ${PULL}`;
 export async function readRepo(
   run: Gh,
   ask: Ask,
-): Promise<Read | { trouble: Trouble } | { gone: true }> {
+): Promise<Read | { trouble: Trouble } | { gone: true; said: string }> {
   const { fields } = queryOf(ask);
   let answer;
   try {
@@ -209,10 +216,15 @@ export async function readRepo(
   const parsed = parse(answer.stdout);
   const data = parsed?.data;
   if (!isObject(data) || !isObject(data.repository)) {
-    if (parsed !== null && gone(parsed)) return { gone: true };
+    if (parsed !== null && gone(parsed)) {
+      return { gone: true, said: messages(parsed) };
+    }
     return { trouble: failedOf(answer, parsed, ask.host) };
   }
-  return readOf(ask, data);
+  return {
+    ...readOf(ask, data),
+    said: parsed === null ? "" : messages(parsed),
+  };
 }
 
 /** What stood in the way of a GraphQL call that did not answer with what
@@ -238,7 +250,10 @@ export function failedOf(
 }
 
 /** What one repository's answer holds. */
-export function readOf(ask: Ask, data: Record<string, unknown>): Read {
+export function readOf(
+  ask: Ask,
+  data: Record<string, unknown>,
+): Omit<Read, "said"> {
   const repository = data.repository as Record<string, unknown>;
   const repo: Repo = { host: ask.host, owner: ask.owner, name: ask.name };
   const pulls = new Map<string, Pull>();
@@ -336,6 +351,7 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
     asked: askedOf(node.reviewRequests),
     closedAt: Number.isNaN(closed) ? null : closed,
     comments: commentsOf(node.comments),
+    commentCount: Number(path(node, ["comments", "totalCount"])) || 0,
     mergedBy: personOf(node.mergedBy),
     closedBy: personOf(path(node.timelineItems, ["nodes", 0, "actor"])),
   };
@@ -359,12 +375,20 @@ export function commentsOf(comments: unknown): Comment[] {
     if (!isObject(node)) continue;
     const person = personOf(node.author);
     if (person === null) continue;
-    const bot =
-      isObject(node.author) &&
-      (node.author.__typename === "Bot" || person.login.endsWith("[bot]"));
-    found.push({ ...person, bot, at: Date.parse(text(node.createdAt)) || 0 });
+    found.push({
+      ...person,
+      bot: isBot(node.author, person.login),
+      at: Date.parse(text(node.createdAt)) || 0,
+    });
   }
   return found.sort((a, b) => a.at - b.at);
+}
+
+/** Whether an author is a bot, by its kind or its login. */
+function isBot(author: unknown, login: string): boolean {
+  return (
+    (isObject(author) && author.__typename === "Bot") || login.endsWith("[bot]")
+  );
 }
 
 /** gh's buckets for a check's conclusion or state. */
@@ -453,6 +477,7 @@ export function reviewsOf(latest: unknown): Review[] {
       state: text(node.state),
       at: Date.parse(text(node.submittedAt)) || 0,
       comments: Number(path(node, ["comments", "totalCount"])) || 0,
+      bot: isBot(node.author, login),
     });
   }
   return reviews;

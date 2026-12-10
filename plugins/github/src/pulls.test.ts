@@ -157,9 +157,11 @@ it("reads a repository in one gh call for its host", async () => {
       state: "CHANGES_REQUESTED",
       at: Date.parse("2026-11-20T09:00:00Z"),
       comments: 2,
+      bot: false,
     },
   ]);
   expect(pull?.baseOid).toBe("9c1e07a5");
+  expect(pull?.commentCount).toBe(2);
   expect(pull?.comments).toEqual([
     {
       login: "maria",
@@ -434,7 +436,65 @@ it("says a repository is gone when GitHub cannot find it", async () => {
 
   expect(await readRepo(gh, { ...REPO, numbers: [1], branches: [] })).toEqual({
     gone: true,
+    said: "Could not resolve to a Repository with the name 'orbit/api'.",
   });
+});
+
+it("says what GitHub said of a pull request it does not have", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      JSON.stringify({
+        data: {
+          viewer: { login: "ada" },
+          repository: { n0: null },
+        },
+        errors: [
+          {
+            type: "NOT_FOUND",
+            path: ["repository", "n0"],
+            message: "Could not resolve to a PullRequest with the number of 9.",
+          },
+        ],
+      }),
+    ),
+  );
+  const found = read(
+    await readRepo(gh, { ...REPO, numbers: [9], branches: [] }),
+  );
+  expect(found.pulls.size).toBe(0);
+  expect(found.said).toBe(
+    "Could not resolve to a PullRequest with the number of 9.",
+  );
+});
+
+it("reads a bot's review as a bot's, and how many comments there are past the newest read", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      answer({
+        numbers: [
+          node({
+            number: 41,
+            reviews: [
+              {
+                login: "copilot-pull-request-reviewer",
+                bot: true,
+                state: "COMMENTED",
+                submittedAt: "2026-11-20T09:00:00Z",
+                comments: 9,
+              },
+            ],
+            comments: [{ login: "maria", createdAt: "2026-11-20T09:10:00Z" }],
+            commentCount: 31,
+          }),
+        ],
+      }),
+    ),
+  );
+  const pull = read(
+    await readRepo(gh, { ...REPO, numbers: [41], branches: [] }),
+  ).pulls.get("github.com/orbit/api#41");
+  expect(pull?.reviews[0]?.bot).toBe(true);
+  expect(pull?.commentCount).toBe(31);
 });
 
 it("says what GitHub said when a repository cannot be read", async () => {

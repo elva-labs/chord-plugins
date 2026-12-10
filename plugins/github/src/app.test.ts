@@ -47,7 +47,7 @@ const running = (name: string): Check => ({ name, bucket: "pending" });
 const skipped = (name: string): Check => ({ name, bucket: "skipping" });
 
 function review(who: string, state: string, at = NOW): Pull["reviews"][number] {
-  return { login: who.toLowerCase(), who, state, at, comments: 0 };
+  return { login: who.toLowerCase(), who, state, at, comments: 0, bot: false };
 }
 
 function line(over: Partial<Pull> = {}, more: Partial<Line> = {}): Line {

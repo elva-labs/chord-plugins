@@ -89,9 +89,21 @@ it("says how many comments came and from whom, with the bots' counted together",
       [{ kind: "comments", count: 4, people: ["Maria Lind"], bots: 3 }],
       null,
     ).split("\n")[0],
-  ).toBe(
-    "#42 in acme/orbit-api: 4 new comments, from Maria Lind and 3 from bots.",
-  );
+  ).toBe("#42 in acme/orbit-api: 4 new comments, from Maria Lind and 3 bots.");
+  expect(
+    noticeOf(
+      PR,
+      [{ kind: "comments", count: 2, people: ["Maria Lind"], bots: 1 }],
+      null,
+    ).split("\n")[0],
+  ).toBe("#42 in acme/orbit-api: 2 new comments, from Maria Lind and a bot.");
+  expect(
+    noticeOf(
+      PR,
+      [{ kind: "comments", count: 3, people: [], bots: 3 }],
+      null,
+    ).split("\n")[0],
+  ).toBe("#42 in acme/orbit-api: 3 new comments, from 3 bots.");
   expect(
     noticeOf(PR, [{ kind: "comments", count: 1, people: [], bots: 1 }], null),
   ).toBe(

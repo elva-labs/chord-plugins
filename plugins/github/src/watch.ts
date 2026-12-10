@@ -233,17 +233,17 @@ export class Watch {
    * already is given the new instructions. The pull request is claimed
    * for the session when no other has it, and read at once.
    */
-  watchPull(
+  async watchPull(
     id: string,
     project: string,
     pr: unknown,
     instructions: string | null,
     by: By,
-  ): PullRef {
+  ): Promise<PullRef> {
     const ref = this.#resolve(id, pr);
     const key = pullKey(ref);
-    const known = this.#pulls.get(key);
-    if (known !== undefined && known.state !== "OPEN") {
+    const known = this.#pulls.get(key) ?? (await this.#look(ref));
+    if (known.state !== "OPEN") {
       const what = known.state === "MERGED" ? "merged" : "closed";
       throw new Error(
         `#${ref.number} in ${repoOf(ref)} is ${what}, so there is nothing to watch.`,
@@ -257,6 +257,47 @@ export class Watch {
     this.#send(this.#world(now));
     void this.schedule.now();
     return ref;
+  }
+
+  /** Reads a pull request not read yet, so a watch starts only on one
+      GitHub has: otherwise what gh said is the refusal. */
+  async #look(ref: PullRef): Promise<Pull> {
+    const tag = `#${ref.number} in ${repoOf(ref)}`;
+    const refused = (why: string): Error => {
+      const said = /[.!?]$/.test(why.trim()) ? why.trim() : `${why.trim()}.`;
+      return new Error(`Could not watch ${tag}: ${said} Nothing is watched.`);
+    };
+    let answer: Awaited<ReturnType<typeof readRepo>>;
+    try {
+      answer = await readRepo(this.#gh, {
+        host: ref.host,
+        owner: ref.owner,
+        name: ref.name,
+        numbers: [ref.number],
+        branches: [],
+      });
+    } catch (error) {
+      throw refused(
+        `gh said ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    if ("gone" in answer) {
+      throw refused(
+        answer.said === ""
+          ? `${ref.host} cannot find ${ref.owner}/${ref.name}.`
+          : `gh said ${answer.said}`,
+      );
+    }
+    if ("trouble" in answer) throw refused(lookTrouble(answer.trouble));
+    const pull = answer.pulls.get(pullKey(ref));
+    if (pull === undefined) {
+      throw refused(
+        answer.said === ""
+          ? `${ref.host} has no such pull request.`
+          : `gh said ${answer.said}`,
+      );
+    }
+    return pull;
   }
 
   /** Ends a session's watch on the pull request `pr` names, or on the one
@@ -1023,3 +1064,19 @@ function failing(accounts: unknown): boolean {
 
 /** What an empty fold was sent as, which is what a fold never sent is. */
 const EMPTY = JSON.stringify([[], null, []]);
+
+/** What stood in the way of reading a pull request to watch. */
+function lookTrouble(trouble: Trouble): string {
+  switch (trouble.kind) {
+    case "missing":
+      return "gh is not on the PATH.";
+    case "signed-out":
+      return `gh is not signed in to ${trouble.host}.`;
+    case "limited":
+      return `gh is rate limited on ${trouble.host}.`;
+    case "failed":
+      return `gh said ${trouble.text}`;
+    case "gone":
+      return `${trouble.host} cannot find ${trouble.repo}.`;
+  }
+}

@@ -379,6 +379,21 @@ export class Watches {
         this.#flights.delete(id);
         this.#away.add(id);
         return;
+      case "gone": {
+        // The session will not come back: the line goes on its row, and
+        // its watches end.
+        this.#flights.delete(id);
+        this.#fallBack(id, flight.parts);
+        const session = this.#sessions.get(id);
+        this.#waits.get(id)?.();
+        this.#waits.delete(id);
+        if (session === undefined) return;
+        this.#sessions.delete(id);
+        const project = [...session.pulls.values()][0]?.project;
+        if (project !== undefined) this.#out?.changed(project, id);
+        void this.save().catch(() => undefined);
+        return;
+      }
       default:
         this.#flights.delete(id);
         this.#fallBack(id, flight.parts);
@@ -508,8 +523,98 @@ function soundKept(value: unknown): Kept | null {
         : null,
     since: value.since,
     by,
-    looked: isObject(value.looked) ? (value.looked as unknown as Looked) : null,
-    pending: Array.isArray(value.pending) ? (value.pending as Event[]) : [],
+    looked: soundLooked(value.looked),
+    pending: Array.isArray(value.pending)
+      ? value.pending.filter(soundEvent)
+      : [],
     ended,
   };
+}
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+/** What was looked at, as kept on disk, or null when it is not sound, so
+    the pull request is taken as first seen on its next read. */
+function soundLooked(value: unknown): Looked | null {
+  if (!isObject(value)) return null;
+  const { state, settled, reviews, comments, mergeable, baseOid } = value;
+  if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED") {
+    return null;
+  }
+  if (
+    settled !== null &&
+    !(
+      isObject(settled) &&
+      isText(settled.head) &&
+      (settled.result === "fail" || settled.result === "pass")
+    )
+  ) {
+    return null;
+  }
+  if (!Array.isArray(reviews) || !reviews.every(isText)) return null;
+  if (!isCount(comments) || !isText(baseOid)) return null;
+  if (
+    mergeable !== null &&
+    mergeable !== "MERGEABLE" &&
+    mergeable !== "CONFLICTING"
+  ) {
+    return null;
+  }
+  return {
+    state,
+    settled:
+      settled === null
+        ? null
+        : {
+            head: settled.head as string,
+            result: settled.result as "fail" | "pass",
+          },
+    reviews,
+    comments,
+    commentCount: isCount(value.commentCount) ? value.commentCount : null,
+    mergeable,
+    baseOid,
+  };
+}
+
+/** Whether an event kept on disk is one that can be told. */
+function soundEvent(value: unknown): value is Event {
+  if (!isObject(value)) return false;
+  switch (value.kind) {
+    case "failed":
+      return (
+        Array.isArray(value.names) &&
+        value.names.every(isText) &&
+        isCount(value.total)
+      );
+    case "passed":
+      return isCount(value.total);
+    case "review":
+      return (
+        isText(value.who) &&
+        (value.state === "APPROVED" ||
+          value.state === "CHANGES_REQUESTED" ||
+          value.state === "COMMENTED") &&
+        isCount(value.comments)
+      );
+    case "comments":
+      return (
+        isCount(value.count) &&
+        Array.isArray(value.people) &&
+        value.people.every(isText) &&
+        isCount(value.bots)
+      );
+    case "conflict":
+      return (
+        isText(value.base) && (value.moved === null || isText(value.moved))
+      );
+    case "merged":
+      return isText(value.base) && (value.by === null || isText(value.by));
+    case "closed":
+      return value.by === null || isText(value.by);
+    default:
+      return false;
+  }
 }

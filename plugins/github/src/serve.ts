@@ -164,7 +164,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     await watch.merge(session, keyOfRow(row?.id));
   });
 
-  p.action(SECTION, WATCH, ({ row, session, project, input }) => {
+  p.action(SECTION, WATCH, async ({ row, session, project, input }) => {
     if (session === null) {
       throw new Error("a watch is for a session: use the session's fold");
     }
@@ -175,17 +175,32 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     if (line === undefined) {
       throw new Error("that pull request is no longer shown");
     }
-    watch.watchPull(session, project, line.pull, instructionsOf(input), "user");
+    await watch.watchPull(
+      session,
+      project,
+      line.pull,
+      instructionsOf(input),
+      "user",
+    );
   });
 
   p.action(SECTION, UNWATCH, ({ row, session }) => {
     watch.unwatch(session, keyOfRow(row?.id));
   });
 
-  p.tool("watch", WATCH_TOOL, (args, { project, session }) => {
+  p.tool("watch", WATCH_TOOL, async (args, { project, session }) => {
     if (session === null) {
       throw new Error(
         "This call names no session, and a watch tells the session that started it. Call it from the session's own conversation.",
+      );
+    }
+    if (
+      args.pr !== undefined &&
+      typeof args.pr !== "string" &&
+      typeof args.pr !== "number"
+    ) {
+      throw new Error(
+        "pr is the pull request's number, owner/repo#number or address.",
       );
     }
     if (args.stop === true) {
@@ -196,7 +211,13 @@ export async function serve(options: RunOptions = {}): Promise<void> {
       typeof args.instructions === "string" && args.instructions.trim() !== ""
         ? args.instructions.trim()
         : null;
-    const ref = watch.watchPull(session, project, args.pr, given, "agent");
+    const ref = await watch.watchPull(
+      session,
+      project,
+      args.pr,
+      given,
+      "agent",
+    );
     return watchingText(ref, given);
   });
 

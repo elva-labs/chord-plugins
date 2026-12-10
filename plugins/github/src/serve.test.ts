@@ -543,6 +543,13 @@ it("watches a pull request for the agent's session through its tool, tells the s
     /names no session/,
   );
 
+  tool("c9", {
+    pr: { host: "github.com", owner: "orbit", name: "api", number: 42 },
+  });
+  expect((await app.find((line) => line.id === "c9")).line.error).toBe(
+    "pr is the pull request's number, owner/repo#number or address.",
+  );
+
   tool("c1", { instructions: "Fix failing checks." });
   expect((await app.find((line) => line.id === "c1")).line).toEqual({
     type: "result",

@@ -18,6 +18,9 @@ export interface Looked {
   reviews: string[];
   /** When the newest comment looked at was written. */
   comments: number;
+  /** How many comments the conversation held then, or null when that was
+      not kept. */
+  commentCount: number | null;
   /** Whether it merged cleanly when GitHub last knew, and where its base
       was then. */
   mergeable: "MERGEABLE" | "CONFLICTING" | null;
@@ -105,6 +108,7 @@ export function first(
       .filter((review) => TOLD.has(review.state))
       .map(reviewKey),
     comments: Math.max(0, ...pull.comments.map((one) => one.at)),
+    commentCount: pull.commentCount,
     mergeable: pull.mergeable === "UNKNOWN" ? null : pull.mergeable,
     baseOid: pull.baseOid,
   };
@@ -150,6 +154,7 @@ export function since(
       .filter((review) => TOLD.has(review.state))
       .map(reviewKey),
     comments: Math.max(before.comments, ...pull.comments.map((one) => one.at)),
+    commentCount: pull.commentCount,
     mergeable: known ?? before.mergeable,
     baseOid: known === null ? before.baseOid : pull.baseOid,
   };
@@ -168,12 +173,16 @@ export function since(
   }
   if (pull.state !== "OPEN") return { looked, events };
 
-  if (before.mergeable === "MERGEABLE" && known === "CONFLICTING") {
+  // A pull request GitHub had not worked out when the watch started is
+  // told once it is found to conflict, without where its base moved.
+  if (before.mergeable !== "CONFLICTING" && known === "CONFLICTING") {
     events.push({
       kind: "conflict",
       base: pull.base,
       moved:
-        pull.baseOid !== "" && pull.baseOid !== before.baseOid
+        before.mergeable !== null &&
+        pull.baseOid !== "" &&
+        pull.baseOid !== before.baseOid
           ? pull.baseOid.slice(0, SHORT)
           : null,
     });
@@ -193,9 +202,15 @@ export function since(
     );
   }
 
+  // A bot's review is counted with the bots' comments.
   const told = new Set(before.reviews);
+  let botReviews = 0;
   for (const review of others(pull.reviews, viewer)) {
     if (!TOLD.has(review.state) || told.has(reviewKey(review))) continue;
+    if (review.bot) {
+      botReviews += 1;
+      continue;
+    }
     events.push({
       kind: "review",
       who: review.who,
@@ -204,20 +219,21 @@ export function since(
     });
   }
 
-  const fresh = others(
-    pull.comments.filter((one) => one.at > before.comments),
-    viewer,
-  );
-  if (fresh.length > 0) {
+  const read = pull.comments.filter((one) => one.at > before.comments);
+  const fresh = others(read, viewer);
+  // When every comment read is new, more may have come than are read:
+  // the conversation's count says how many.
+  const unread =
+    read.length === pull.comments.length && before.commentCount !== null
+      ? Math.max(0, pull.commentCount - before.commentCount - read.length)
+      : 0;
+  const bots = fresh.filter((one) => one.bot).length + botReviews;
+  const count = fresh.length + botReviews + unread;
+  if (count > 0) {
     const people = [
       ...new Set(fresh.filter((one) => !one.bot).map((one) => one.who)),
     ];
-    events.push({
-      kind: "comments",
-      count: fresh.length,
-      people,
-      bots: fresh.filter((one) => one.bot).length,
-    });
+    events.push({ kind: "comments", count, people, bots });
   }
   return { looked, events };
 }

@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -196,6 +197,7 @@ it("keeps what a session away could not take, and tells it in one line once it i
           state: "APPROVED",
           at: 1,
           comments: 0,
+          bot: false,
         },
       ],
     }),
@@ -212,7 +214,7 @@ it("keeps what a session away could not take, and tells it in one line once it i
   expect(at.tells).toHaveLength(2);
 });
 
-it("puts a line the app refused, or could not put to a gone session, on the row instead", () => {
+it("puts a line the app refused, or could not tell, on the row instead", () => {
   const at = started({ checks: [pass("test")] });
   at.kept.read(pull({ headOid: "d4", checks: [fail("test")] }), "ada");
   at.kept.told("t1", "ada", "refused");
@@ -226,6 +228,98 @@ it("puts a line the app refused, or could not put to a gone session, on the row 
   at.refusing(true);
   at.kept.read(pull({ headOid: "e5", checks: [fail("test")] }), "ada");
   expect(at.notes).toHaveLength(1);
+});
+
+it("puts a line for a gone session on its row and ends its watches, so nothing more is told or read for it", async () => {
+  const at = started({ checks: [pass("test")] });
+  at.kept.start(
+    "ada",
+    PROJECT,
+    { ...REF, number: 43 },
+    null,
+    "user",
+    at.clock.now(),
+  );
+  at.kept.read(pull({ headOid: "d4", checks: [fail("test")] }), "ada");
+  at.kept.told("t1", "ada", "gone");
+  expect(at.notes).toEqual([
+    [
+      "ada",
+      "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+    ],
+  ]);
+  expect(at.kept.watched("ada")).toEqual([]);
+  expect(at.kept.keys().size).toBe(0);
+  expect(at.changed).toContain("ada");
+
+  await at.clock.move(GAP_MS);
+  at.kept.read(pull({ headOid: "e5", checks: [fail("lint")] }), "ada");
+  expect(at.tells).toHaveLength(1);
+  expect(at.notes).toHaveLength(1);
+
+  await at.kept.save();
+  const again = watches(at.file);
+  await again.kept.load(again.clock.now());
+  expect(again.kept.watched("ada")).toEqual([]);
+});
+
+it("takes a kept pull request as first seen when what was looked at is unsound, and drops events it cannot tell", async () => {
+  const at = watches();
+  const looked = {
+    state: "OPEN",
+    settled: { head: 7, result: "fail" },
+    reviews: [],
+    comments: 0,
+    mergeable: null,
+    baseOid: "",
+  };
+  await writeFile(
+    at.file,
+    JSON.stringify({
+      version: 1,
+      sessions: {
+        ada: {
+          seen: at.clock.now(),
+          pulls: {
+            [KEY]: {
+              project: PROJECT,
+              ref: REF,
+              instructions: null,
+              since: 1,
+              by: "user",
+              looked,
+              pending: [
+                { kind: "passed", total: 2 },
+                { kind: "failed", names: "test", total: 1 },
+                { kind: "review", who: null },
+                "nonsense",
+              ],
+              ended: null,
+            },
+          },
+        },
+      },
+    }),
+  );
+  await at.kept.load(at.clock.now());
+  const kept = at.kept.of("ada", KEY);
+  expect(kept?.looked).toBeNull();
+  expect(kept?.pending).toEqual([{ kind: "passed", total: 2 }]);
+
+  // What was kept and sound is told; read again, the pull request is
+  // taken as first seen: a failing check is told once, and nothing throws.
+  at.kept.ready();
+  expect(at.tells[0]?.text.split("\n")[0]).toBe(
+    "#42 in orbit/api: all 2 checks passed.",
+  );
+  at.kept.told("t1", "ada", "delivered");
+  await at.clock.move(GAP_MS);
+  expect(() =>
+    at.kept.read(pull({ checks: [fail("test")] }), "ada"),
+  ).not.toThrow();
+  expect(at.tells[1]?.text.split("\n")[0]).toBe(
+    "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+  );
 });
 
 it("tells a busy terminal's held line again with what came since, in its place, and lets the replaced one drop", async () => {

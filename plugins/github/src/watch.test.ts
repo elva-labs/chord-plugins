@@ -956,7 +956,7 @@ it("watches the session's only open pull request for the agent, and tells nothin
     new Hub([{ number: 42, checks: [{ name: "test" }] }]),
   );
 
-  const ref = at.watch.watchPull(
+  const ref = await at.watch.watchPull(
     "ada",
     PROJECT,
     undefined,
@@ -984,28 +984,40 @@ it("watches the session's only open pull request for the agent, and tells nothin
 });
 
 it("finds the pull request the agent names by number, owner/repo#number or address, and says which it could mean", async () => {
-  const at = await madeBy(new Hub([{ number: 42 }, { number: 45 }]));
+  const at = await madeBy(
+    new Hub([
+      { number: 42 },
+      { number: 45 },
+      { number: 3, repo: { host: "github.com", owner: "orbit", name: "web" } },
+      {
+        number: 9,
+        repo: { host: "ghe.corp.example", owner: "platform", name: "infra" },
+      },
+    ]),
+  );
   await at.watch.heard(created("ada", "https://github.com/orbit/api/pull/45"));
 
-  expect(() =>
+  await expect(
     at.watch.watchPull("ada", PROJECT, undefined, null, "agent"),
-  ).toThrow(
+  ).rejects.toThrow(
     "This session has 2 open pull requests, #42 in orbit/api and #45 in orbit/api. Name one with pr.",
   );
-  expect(() => at.watch.watchPull("ada", PROJECT, 7, null, "agent")).toThrow(
+  await expect(
+    at.watch.watchPull("ada", PROJECT, 7, null, "agent"),
+  ).rejects.toThrow(
     "This session has no #7. Name it as owner/repo#7 or by its address.",
   );
-  expect(() =>
+  await expect(
     at.watch.watchPull("ada", PROJECT, "the green one", null, "agent"),
-  ).toThrow(/names no pull request/);
-  expect(at.watch.watchPull("ada", PROJECT, "#45", null, "agent").number).toBe(
-    45,
-  );
+  ).rejects.toThrow(/names no pull request/);
   expect(
-    at.watch.watchPull("ada", PROJECT, "orbit/web#3", null, "agent"),
+    (await at.watch.watchPull("ada", PROJECT, "#45", null, "agent")).number,
+  ).toBe(45);
+  expect(
+    await at.watch.watchPull("ada", PROJECT, "orbit/web#3", null, "agent"),
   ).toEqual({ host: "github.com", owner: "orbit", name: "web", number: 3 });
   expect(
-    at.watch.watchPull(
+    await at.watch.watchPull(
       "ada",
       PROJECT,
       "https://ghe.corp.example/platform/infra/pull/9",
@@ -1018,16 +1030,84 @@ it("finds the pull request the agent names by number, owner/repo#number or addre
     name: "infra",
     number: 9,
   });
-  expect(() =>
+  await expect(
     at.watch.watchPull("eve", PROJECT, undefined, null, "agent"),
-  ).toThrow(/no open pull request/);
+  ).rejects.toThrow(/no open pull request/);
 });
 
 it("refuses to watch a pull request already merged", async () => {
   const at = await madeBy(new Hub([{ number: 42, state: "MERGED" }]));
-  expect(() =>
+  await expect(
     at.watch.watchPull("ada", PROJECT, "orbit/api#42", null, "user"),
-  ).toThrow("#42 in orbit/api is merged, so there is nothing to watch.");
+  ).rejects.toThrow(
+    "#42 in orbit/api is merged, so there is nothing to watch.",
+  );
+});
+
+it("reads a pull request it has not read before watching it, and refuses with what gh said when it is not there", async () => {
+  const hub = new Hub([{ number: 42 }]);
+  const at = await madeBy(hub);
+  const before = at.gh.calls.length;
+  hub.other = (call) => {
+    if (call.args[0] !== "api") return undefined;
+    const fields = fieldsOf(call.args);
+    if (fields.get("name") === "gone") {
+      return ok(
+        JSON.stringify({
+          data: { repository: null },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository"],
+              message:
+                "Could not resolve to a Repository with the name 'orbit/gone'.",
+            },
+          ],
+        }),
+      );
+    }
+    if (numbersOf(call.args).includes(404)) {
+      return ok(
+        JSON.stringify({
+          data: {
+            viewer: { login: "ada" },
+            rateLimit: { remaining: 4800, resetAt: "2026-11-20T11:00:00Z" },
+            repository: { n0: null },
+          },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository", "n0"],
+              message:
+                "Could not resolve to a PullRequest with the number of 404.",
+            },
+          ],
+        }),
+      );
+    }
+    return undefined;
+  };
+
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "orbit/api#404", null, "agent"),
+  ).rejects.toThrow(
+    "Could not watch #404 in orbit/api: gh said Could not resolve to a PullRequest with the number of 404. Nothing is watched.",
+  );
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "orbit/gone#1", null, "agent"),
+  ).rejects.toThrow(
+    "Could not watch #1 in orbit/gone: gh said Could not resolve to a Repository with the name 'orbit/gone'. Nothing is watched.",
+  );
+  expect(at.gh.calls.length - before).toBe(2);
+  expect(at.watch.watchOf("ada", "github.com/orbit/api#404")).toBe(false);
+  expect(at.watch.watchOf("ada", "github.com/orbit/gone#1")).toBe(false);
+
+  // One already read is not read again before the watch starts.
+  const read = at.gh.calls.length;
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  expect(
+    at.gh.calls.slice(read).filter((call) => call.args[0] === "api"),
+  ).toHaveLength(0);
 });
 
 it("tells one notice at once when the pull request already needs action, and no row line for it", async () => {
@@ -1039,7 +1119,7 @@ it("tells one notice at once when the pull request already needs action, and no 
     },
   ]);
   const at = await madeBy(hub);
-  at.watch.watchPull("ada", PROJECT, 42, "Fix failing checks.", "user");
+  await at.watch.watchPull("ada", PROJECT, 42, "Fix failing checks.", "user");
   await settle();
   expect(at.tells).toEqual([
     [
@@ -1072,7 +1152,7 @@ it("tells one notice at once when the pull request already needs action, and no 
 it("tells a review, comments and a conflict, repeating the instructions, and ends on the merge with the tick", async () => {
   const hub = new Hub([{ number: 42, checks: [{ name: "test" }] }]);
   const at = await madeBy(hub);
-  at.watch.watchPull("ada", PROJECT, 42, "Fix what is asked.", "user");
+  await at.watch.watchPull("ada", PROJECT, 42, "Fix what is asked.", "user");
   await settle();
 
   hub.pulls = [
@@ -1145,14 +1225,14 @@ it("tells a review, comments and a conflict, repeating the instructions, and end
 it("stops a watch the user stops on the row, or the agent with stop", async () => {
   const hub = new Hub([{ number: 42 }]);
   const at = await madeBy(hub);
-  at.watch.watchPull("ada", PROJECT, 42, null, "user");
+  await at.watch.watchPull("ada", PROJECT, 42, null, "user");
   expect(at.watch.watchOf("ada", KEY)).toBe(true);
   at.watch.unwatch("ada", KEY);
   expect(at.watch.watchOf("ada", KEY)).toBe(false);
   expect(() => at.watch.unwatch("ada", KEY)).toThrow(/not watched/);
   expect(at.marks.at(-1)?.[1]).toMatchObject({ count: 1 });
 
-  at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
   expect(at.watch.unwatchPull("ada", undefined).number).toBe(42);
   expect(() => at.watch.unwatchPull("ada", undefined)).toThrow(
     "This session watches no pull request.",
@@ -1177,7 +1257,7 @@ it("reads a watched pull request every minute without backing off, and every 30 
     },
   ]);
   const at = await madeBy(hub);
-  at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
   await settle();
   for (let n = 0; n < 6; n++) {
     expect(at.clock.next).toBe(at.clock.now() + WATCHED_MS);
@@ -1203,7 +1283,13 @@ it("reads a watched pull request every minute without backing off, and every 30 
 it("reads and tells a watched pull request of a session that is not running, and tells it what came while the plugin was away", async () => {
   const hub = new Hub([{ number: 42, checks: [{ name: "test" }] }]);
   const first = await madeBy(hub);
-  first.watch.watchPull("ada", PROJECT, 42, "Fix failing checks.", "user");
+  await first.watch.watchPull(
+    "ada",
+    PROJECT,
+    42,
+    "Fix failing checks.",
+    "user",
+  );
   await settle();
   first.watch.ended("ada");
   first.watch.stop();

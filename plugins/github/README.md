@@ -81,7 +81,8 @@ tells. Falling behind the base is not told.
 - **The agent** starts one with the `watch` tool (`github_watch`), giving
   `pr` as a number, `owner/repo#number` or an address, or nothing for the
   session's only open pull request, and the `instructions` the prompter
-  gave. `stop: true` ends it. A call without a session is refused.
+  gave. `stop: true` ends it. A call without a session is refused, and
+  so is a pull request GitHub does not have, with what `gh` said.
 - **You** start one with Watch on the pull request's row, which asks for
   instructions, or none. A watched row says watching, opens to since when
   and the instructions kept, and offers Stop watching instead.
@@ -98,16 +99,18 @@ Instructions given with this watch: Fix failing checks.
 ```
 
 Each change is told once, never your own reviews or comments, and the
-bots' comments are counted together. A watch on a pull request that
+bots' comments and reviews are counted together. A watch on a pull request that
 already needs action, a failed check, changes requested or a conflict,
 tells that at once; otherwise starting one says nothing. What happens
 while the session cannot take a line, or while the app is closed, is kept
-and told in one notice once it can be. A session put away is resumed with
-the notice. A session is told one line at least ten seconds apart and
+and told in one notice once it can be. A line told just before the
+plugin or the app quit, whose delivery the plugin never heard, is told
+again after the restart. A session put away is resumed with the notice. A session is told one line at least ten seconds apart and
 twelve an hour at most, and a line the app does not put to the session
 goes on its row instead. The watch ends when the pull request is merged
-or closed, told once without the instructions, when you stop it, or when
-its session has not been seen for a month.
+or closed, told once without the instructions, when you stop it, when the
+app says its session will not come back, or when its session has not been
+seen for a month.
 
 A watched open pull request is read once a minute, and every 30 seconds
 for ten minutes after its head moved, whether its session runs or not.
