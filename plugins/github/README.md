@@ -2,8 +2,9 @@
 
 The pull requests a session made, on GitHub or GitHub Enterprise, with
 their checks and reviews: one fold under the session, a mark on its row,
-and a line on that row when something about them changes. It reads
-everything through `gh`, signed in as you are.
+and a line on that row when something about them changes. A pull request
+can be watched for a session, which then is told in its conversation what
+changed. It reads everything through `gh`, signed in as you are.
 
 ## The fold
 
@@ -69,9 +70,58 @@ is never enough, so sessions sharing a checkout do not see each other's.
 A pull request shows only in the session that owns it. A session that
 started others does not show theirs.
 
+## Watching a pull request
+
+A watch tells its session, in the conversation, when the pull request
+needs it: its checks fail or all pass, someone reviews it or comments, it
+starts to conflict with its base, or it is merged or closed. The session
+reads the rest with `gh` and does what it was asked to; the plugin only
+tells. Falling behind the base is not told.
+
+- **The agent** starts one with the `watch` tool (`github_watch`), giving
+  `pr` as a number, `owner/repo#number` or an address, or nothing for the
+  session's only open pull request, and the `instructions` the prompter
+  gave. `stop: true` ends it. A call without a session is refused.
+- **You** start one with Watch on the pull request's row, which asks for
+  instructions, or none. A watched row says watching, opens to since when
+  and the instructions kept, and offers Stop watching instead.
+
+Each notice names the pull request by number and repository and nothing
+written on GitHub, then the `gh` command that reads the rest, with
+`--repo`, then the instructions kept with the watch, so they survive a
+compacted or resumed conversation:
+
+```
+#42 in acme/orbit-api: a check failed on the latest push, test (1 of 3).
+Read it with gh pr checks 42 --repo acme/orbit-api.
+Instructions given with this watch: Fix failing checks.
+```
+
+Each change is told once, never your own reviews or comments, and the
+bots' comments are counted together. A watch on a pull request that
+already needs action, a failed check, changes requested or a conflict,
+tells that at once; otherwise starting one says nothing. What happens
+while the session cannot take a line, or while the app is closed, is kept
+and told in one notice once it can be. A session put away is resumed with
+the notice. A session is told one line at least ten seconds apart and
+twelve an hour at most, and a line the app does not put to the session
+goes on its row instead. The watch ends when the pull request is merged
+or closed, told once without the instructions, when you stop it, or when
+its session has not been seen for a month.
+
+A watched open pull request is read once a minute, and every 30 seconds
+for ten minutes after its head moved, whether its session runs or not.
+
 ## The mark
 
-The pull-request icon on the session's row, with how many of its pull
+While a session watches a pull request, the mark is an eye with a word
+for how it stands, the worst first: check failed, changes asked or
+conflicts (failed), checks running (busy), review asked (waiting), ready
+to merge (ok). Hovering says it at length, "Watching #42: a check failed,
+test". A watch that ended shows merged, with a tick, or closed for ten
+minutes.
+
+Otherwise, the pull-request icon on the session's row, with how many of its pull
 requests are open, tinted by the worst of their states. Hovering says how
 many and why: a failing check, changes requested, waiting on review, checks
 running, or all well. It goes when none is open.
@@ -84,6 +134,7 @@ requests changes or comments in a review, and when one is merged or closed.
 Each change is told once, and nothing is told about a pull request the
 first time it is seen. Your own reviews are not told. Only the session that
 owns the pull request is told, and once that session has ended nobody is.
+A pull request the session watches is told in its conversation instead.
 There are no settings, so every kind is on.
 
 ## Reviews asked of you
@@ -174,6 +225,7 @@ the page only while a chip is on that host, or while there are no chips.
 
 Once a minute while any pull request it shows is open, half as long again
 each time nothing changed, up to five minutes, and not at all when none is.
+A watched pull request keeps the reads to a minute at most, as above.
 At once after one of the commands above, on Refresh, and when a session
 starts. Every repository is one GraphQL call per read, however many pull
 requests it holds. A host that is rate limited, or has fewer than a hundred
@@ -217,8 +269,8 @@ makes a pull request in it. Its claims go with the session, as all do.
 
 `gh` and `git config --get-regexp ^remote\.` in a session's folder, and
 nothing else (the check for `gh` runs where the plugin runs), each as an argument list rather than a line for a shell. A
-call that has not answered within a minute is ended. It has no tools for
-the agent.
+call that has not answered within a minute is ended. Its one tool for the
+agent is `watch`.
 
 ## Not covered
 
@@ -238,6 +290,8 @@ and the app. A pull request merged or closed three days ago goes, so does a
 session not seen for a month, and past 200 sessions or 50 pull requests a
 session the oldest go first. The chips chosen are in `chips.json` beside
 it, by session id and by project, until a month after a choice was last
-made or its session last seen, and at most 200 of each.
+made or its session last seen, and at most 200 of each. The watches are in
+`watches.json` beside it, by session id, with their instructions and what
+is still to tell, until their session has not been seen for a month.
 `WORKBENCH_GITHUB_HOME` puts that directory under a home of its own, which
 is what the tests use.

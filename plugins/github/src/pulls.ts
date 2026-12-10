@@ -26,6 +26,22 @@ export interface Review {
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | string;
   /** When it was submitted, in milliseconds since the epoch. */
   at: number;
+  /** How many inline comments it holds. */
+  comments: number;
+}
+
+/** Someone on GitHub: their login, and their name or else the login. */
+export interface Person {
+  login: string;
+  who: string;
+}
+
+/** A comment in the pull request's conversation. */
+export interface Comment extends Person {
+  /** Whether a bot wrote it. */
+  bot: boolean;
+  /** When it was written, in milliseconds since the epoch. */
+  at: number;
 }
 
 /** A pull request. */
@@ -40,6 +56,8 @@ export interface Pull extends PullRef {
   /** The repository the head branch is in, or null when it is gone. */
   headRepo: Repo | null;
   base: string;
+  /** The commit the base branch is at. */
+  baseOid: string;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** GitHub's mergeStateStatus: CLEAN, BLOCKED, BEHIND, DIRTY, ... */
   mergeState: string;
@@ -51,6 +69,11 @@ export interface Pull extends PullRef {
   asked: string[];
   /** When it was merged or closed, in milliseconds since the epoch. */
   closedAt: number | null;
+  /** The newest comments of its conversation, oldest first. */
+  comments: Comment[];
+  /** Who merged it, or who closed it last, when that is known. */
+  mergedBy: Person | null;
+  closedBy: Person | null;
 }
 
 /** How the signed-in user may merge into a repository. */
@@ -85,6 +108,9 @@ export interface Read {
 /** How many pull requests a branch is looked up for. */
 const PER_BRANCH = 5;
 
+/** How many of a conversation's newest comments are read. */
+export const COMMENTS = 20;
+
 /** How many of a head commit's checks are read. */
 export const CHECKS = 100;
 
@@ -105,7 +131,7 @@ export const HEAD_CHECKS = `commits(last: 1) { nodes { commit { statusCheckRollu
 
 /** A pull request's fields, as a query's fragment named `pull`. */
 export const PULL = `fragment pull on PullRequest {
-  number title url state isDraft headRefName headRefOid baseRefName
+  number title url state isDraft headRefName headRefOid baseRefName baseRefOid
   mergeable mergeStateStatus reviewDecision closedAt mergedAt
   headRepository { name owner { login } }
   reviewRequests(first: 20) { nodes { requestedReviewer {
@@ -118,6 +144,15 @@ export const PULL = `fragment pull on PullRequest {
   latestReviews(first: 30) { nodes {
     state submittedAt
     author { login ... on User { name } }
+    comments { totalCount }
+  } }
+  comments(last: ${COMMENTS}) { nodes {
+    createdAt
+    author { __typename login ... on User { name } }
+  } }
+  mergedBy { login ... on User { name } }
+  timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes {
+    ... on ClosedEvent { actor { login ... on User { name } } }
   } }
   ${HEAD_CHECKS}
 }`;
@@ -284,6 +319,7 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
         ? { host: repo.host, owner: headOwner, name: text(head.name) }
         : null,
     base: text(node.baseRefName),
+    baseOid: text(node.baseRefOid),
     mergeable:
       node.mergeable === "MERGEABLE" || node.mergeable === "CONFLICTING"
         ? node.mergeable
@@ -299,7 +335,36 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
     reviews: reviewsOf(node.latestReviews),
     asked: askedOf(node.reviewRequests),
     closedAt: Number.isNaN(closed) ? null : closed,
+    comments: commentsOf(node.comments),
+    mergedBy: personOf(node.mergedBy),
+    closedBy: personOf(path(node.timelineItems, ["nodes", 0, "actor"])),
   };
+}
+
+/** Someone as GitHub writes an author or an actor, or null for none. */
+export function personOf(author: unknown): Person | null {
+  if (!isObject(author)) return null;
+  const login = text(author.login);
+  if (login === "") return null;
+  return { login, who: text(author.name) || login };
+}
+
+/** The conversation's comments read, oldest first. A comment whose
+    author is gone is left out. */
+export function commentsOf(comments: unknown): Comment[] {
+  const nodes = path(comments, ["nodes"]);
+  if (!Array.isArray(nodes)) return [];
+  const found: Comment[] = [];
+  for (const node of nodes) {
+    if (!isObject(node)) continue;
+    const person = personOf(node.author);
+    if (person === null) continue;
+    const bot =
+      isObject(node.author) &&
+      (node.author.__typename === "Bot" || person.login.endsWith("[bot]"));
+    found.push({ ...person, bot, at: Date.parse(text(node.createdAt)) || 0 });
+  }
+  return found.sort((a, b) => a.at - b.at);
 }
 
 /** gh's buckets for a check's conclusion or state. */
@@ -387,6 +452,7 @@ export function reviewsOf(latest: unknown): Review[] {
       who: text(node.author.name) || login,
       state: text(node.state),
       at: Date.parse(text(node.submittedAt)) || 0,
+      comments: Number(path(node, ["comments", "totalCount"])) || 0,
     });
   }
   return reviews;

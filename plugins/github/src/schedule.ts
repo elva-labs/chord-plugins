@@ -4,8 +4,10 @@
  * nothing changed, up to five minutes. A change, a heard command or the
  * Refresh action reads at once and starts again from a minute. A
  * rate-limited host is left out of the reads until its limit lifts, and a
- * read follows then even when nothing else is watched. With nothing open
- * to watch and no host waiting, no timer runs at all.
+ * read follows then even when nothing else is watched. A read may say how
+ * long the wait may be at most, which a pull request a session watches
+ * does. With nothing open to watch and no host waiting, no timer runs at
+ * all.
  */
 
 /** Time, as the schedule sees it; a test hands it one it moves itself. */
@@ -34,6 +36,8 @@ export interface Outcome {
   /** When the first rate-limited host may be read again, in milliseconds
       since the epoch, or null when none is waiting. */
   wake: number | null;
+  /** The longest the next read may wait, or null for no bound. */
+  most?: number | null;
 }
 
 export const BASE_MS = 60_000;
@@ -97,6 +101,7 @@ export class Schedule {
       if (outcome.changed) this.#delay = BASE_MS;
       wait = this.#delay;
       this.#delay = Math.min(this.#delay * GROWTH, MAX_MS);
+      if (outcome.most != null) wait = Math.min(wait, outcome.most);
       if (wake !== null) wait = Math.min(wait, wake);
     } else {
       this.#delay = BASE_MS;

@@ -83,8 +83,18 @@ it("reads a repository in one gh call for its host", async () => {
                 name: "Grace Hopper",
                 state: "CHANGES_REQUESTED",
                 submittedAt: "2026-11-20T09:00:00Z",
+                comments: 2,
               },
             ],
+            comments: [
+              { login: "ci-bot", bot: true, createdAt: "2026-11-20T09:30:00Z" },
+              {
+                login: "maria",
+                name: "Maria Lind",
+                createdAt: "2026-11-20T09:10:00Z",
+              },
+            ],
+            baseRefOid: "9c1e07a5",
             asked: [{ login: "linus" }, { team: "Platform" }],
             reviewDecision: "CHANGES_REQUESTED",
           }),
@@ -146,8 +156,58 @@ it("reads a repository in one gh call for its host", async () => {
       who: "Grace Hopper",
       state: "CHANGES_REQUESTED",
       at: Date.parse("2026-11-20T09:00:00Z"),
+      comments: 2,
     },
   ]);
+  expect(pull?.baseOid).toBe("9c1e07a5");
+  expect(pull?.comments).toEqual([
+    {
+      login: "maria",
+      who: "Maria Lind",
+      bot: false,
+      at: Date.parse("2026-11-20T09:10:00Z"),
+    },
+    {
+      login: "ci-bot",
+      who: "ci-bot",
+      bot: true,
+      at: Date.parse("2026-11-20T09:30:00Z"),
+    },
+  ]);
+  expect(pull?.mergedBy).toBeNull();
+  expect(pull?.closedBy).toBeNull();
+});
+
+it("reads who merged a pull request and who closed one", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      answer({
+        numbers: [
+          node({
+            number: 41,
+            state: "MERGED",
+            mergedBy: { login: "ada" },
+          }),
+          node({
+            number: 44,
+            state: "CLOSED",
+            closedBy: { login: "maria", name: "Maria Lind" },
+          }),
+        ],
+      }),
+    ),
+  );
+  const found = read(
+    await readRepo(gh, { ...REPO, numbers: [41, 44], branches: [] }),
+  );
+  expect(found.pulls.get("github.com/orbit/api#41")?.mergedBy).toEqual({
+    login: "ada",
+    who: "ada",
+  });
+  expect(found.pulls.get("github.com/orbit/api#44")?.closedBy).toEqual({
+    login: "maria",
+    who: "Maria Lind",
+  });
 });
 
 it("keeps only the newest run of a check that ran again", () => {

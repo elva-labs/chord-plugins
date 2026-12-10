@@ -5,7 +5,9 @@
  *
  * The manifest's rules are the app's: a plain identifier for a name, a path
  * that stays under the source, a runtime on the PATH, a script in the
- * plugin's own directory, and a view of "wide" or "full". A plugin whose
+ * plugin's own directory, a view of "wide" or "full", and `tells` of
+ * "heard" alone, with a `tells_why` of one line of 80 characters at most
+ * only beside it. A plugin whose
  * manifest declares a build is built here when its script is missing, as
  * the app builds one before it starts it.
  */
@@ -229,6 +231,23 @@ for (const plugin of declared) {
     plugin.view !== "full"
   ) {
     problems.push(`${name}: view must be wide or full`);
+  }
+
+  if (plugin.tells !== undefined && plugin.tells !== "heard") {
+    problems.push(`${name}: tells must be heard`);
+  }
+  if (plugin.tells_why !== undefined) {
+    if (plugin.tells === undefined) {
+      problems.push(`${name}: tells_why is there only with tells`);
+    } else if (
+      plugin.tells_why.trim() === "" ||
+      [...plugin.tells_why].length > 80 ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(plugin.tells_why)
+    ) {
+      problems.push(
+        `${name}: tells_why must be one line of 80 characters at most`,
+      );
+    }
   }
 
   const trouble = await greets(plugin, dir);

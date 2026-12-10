@@ -33,6 +33,7 @@ export function pull(over: Partial<Pull> = {}): Pull {
     headOid: "a1b2c3",
     headRepo: repo,
     base: "main",
+    baseOid: "b0b0b0b",
     mergeable: "MERGEABLE",
     mergeState: "CLEAN",
     decision: null,
@@ -40,6 +41,9 @@ export function pull(over: Partial<Pull> = {}): Pull {
     reviews: [],
     asked: [],
     closedAt: null,
+    comments: [],
+    mergedBy: null,
+    closedBy: null,
     ...over,
   };
 }
@@ -74,6 +78,7 @@ export interface Node {
   headRefName?: string;
   headRefOid?: string;
   baseRefName?: string;
+  baseRefOid?: string;
   mergeable?: string;
   mergeStateStatus?: string;
   reviewDecision?: string | null;
@@ -91,7 +96,17 @@ export interface Node {
     name?: string;
     state: string;
     submittedAt: string;
+    comments?: number;
   }[];
+  /** The conversation's comments. */
+  comments?: {
+    login: string;
+    name?: string;
+    bot?: boolean;
+    createdAt: string;
+  }[];
+  mergedBy?: { login: string; name?: string } | null;
+  closedBy?: { login: string; name?: string } | null;
   asked?: ({ login: string; name?: string } | { team: string })[];
   repo?: Repo;
 }
@@ -108,6 +123,7 @@ export function node(given: Node): Record<string, unknown> {
     headRefName: given.headRefName ?? "retry-upload",
     headRefOid: given.headRefOid ?? "a1b2c3",
     baseRefName: given.baseRefName ?? "main",
+    baseRefOid: given.baseRefOid ?? "b0b0b0b",
     mergeable: given.mergeable ?? "MERGEABLE",
     mergeStateStatus: given.mergeStateStatus ?? "CLEAN",
     reviewDecision: given.reviewDecision ?? null,
@@ -136,7 +152,33 @@ export function node(given: Node): Record<string, unknown> {
         state: one.state,
         submittedAt: one.submittedAt,
         author: { login: one.login, name: one.name ?? null },
+        comments: { totalCount: one.comments ?? 0 },
       })),
+    },
+    comments: {
+      nodes: (given.comments ?? []).map((one) => ({
+        createdAt: one.createdAt,
+        author: one.bot
+          ? { __typename: "Bot", login: one.login }
+          : { __typename: "User", login: one.login, name: one.name ?? null },
+      })),
+    },
+    mergedBy:
+      given.mergedBy === undefined || given.mergedBy === null
+        ? null
+        : { login: given.mergedBy.login, name: given.mergedBy.name ?? null },
+    timelineItems: {
+      nodes:
+        given.closedBy === undefined || given.closedBy === null
+          ? []
+          : [
+              {
+                actor: {
+                  login: given.closedBy.login,
+                  name: given.closedBy.name ?? null,
+                },
+              },
+            ],
     },
     commits: {
       nodes: [

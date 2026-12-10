@@ -14,7 +14,13 @@ function review(
   state: string,
   at = NOW,
 ): Pull["reviews"][number] {
-  return { login, who: login === "grace" ? "Grace Hopper" : login, state, at };
+  return {
+    login,
+    who: login === "grace" ? "Grace Hopper" : login,
+    state,
+    at,
+    comments: 0,
+  };
 }
 
 /** Feeds a pull request's states in turn, and answers with every line told. */

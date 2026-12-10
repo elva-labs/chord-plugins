@@ -62,6 +62,11 @@ export class Store {
     this.#file = path;
   }
 
+  /** Where the claims are kept. */
+  get path(): string {
+    return this.#file;
+  }
+
   /** Reads the file; a file that is missing or is not what it should be
       reads as no claims at all. */
   async load(now: number): Promise<void> {
