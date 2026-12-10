@@ -73,7 +73,9 @@ p.run();
 - `action(section, action, handler)` registers what one of a section's
   actions does. The handler is given the row it was taken on, the input
   the app asked for and the session whose section it was, or null, and the
-  section is sent again once it is done. `openUrl(url)` on what the handler
+  section is sent again once it is done. An action with `input` is asked
+  in the app's dialog, titled with its `title` or else its label, its
+  button saying `run` or else Run, and its `help` line under the title. `openUrl(url)` on what the handler
   is given opens one http or https address in the user's browser for that
   action, which is the only time the app opens one.
 - `palette(id, { label, when }, handler)` registers a command in the app's
@@ -109,9 +111,16 @@ ref, worktree, purpose, agent })`, which the app puts to the user on its
   and what came of a send arrives at `on("sent", handler)`: `delivered`,
   `gone` or `refused`. A prompt or a line that begins with `/` or `!`, or
   that is longer than the app takes, is refused where it is made.
-- `mark(project, session, { icon, count, state, label })` puts the
+- `tell(session, text, id)` writes a line to a session the plugin heard
+  from, unasked, which the app allows a plugin whose manifest says `tells =
+"heard"`. It answers with the line's id, the one given or one of its
+  own, and what came of it arrives at `on("told", handler)` under that id:
+  `delivered`, `held` and later `delivered` or `dropped`, `away`, `gone` or
+  `refused`. The same lines are refused where they are made as for `send`.
+- `mark(project, session, { icon, count, word, state, label })` puts the
   plugin's one mark on a session's row, in place of the last one, and
-  `mark(project, session, null)` takes it away.
+  `mark(project, session, null)` takes it away. A `word` of 16 characters
+  at most is drawn in place of the count; the `watch` icon is an eye.
 - `view(project, { html, path, open })` sends the plugin's page for a
   project, written out or read from a file of the plugin's own directory,
   and `viewData(project, data)` sends that page a message while it is open.

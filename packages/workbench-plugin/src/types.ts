@@ -29,6 +29,14 @@ export interface Action {
   id: string;
   label: string;
   input?: Field[];
+  /** What the dialog that asks is titled, 60 characters at most, in place
+      of the label. */
+  title?: string;
+  /** What the dialog's button says, 24 characters at most, in place of
+      Run. */
+  run?: string;
+  /** A line said under the dialog's title, 200 characters at most. */
+  help?: string;
 }
 
 /** One thing a row says about itself, listed under it when it opens: a
@@ -170,6 +178,20 @@ export interface SentEvent {
   outcome: "delivered" | "gone" | "refused";
 }
 
+/** What came of a line the plugin told a session it heard from. */
+export interface ToldEvent {
+  type: "told";
+  /** The id the tell gave. */
+  id: string;
+  session: string;
+  /** `delivered` when the session has the line, `held` while a busy
+      terminal holds it, `dropped` when a held line was not typed, `away`
+      when the session cannot take it now, `gone` when it is not the
+      plugin's to tell or will not come back, `refused` when the line was
+      not put to it. */
+  outcome: "delivered" | "held" | "dropped" | "away" | "gone" | "refused";
+}
+
 /** A palette command the user picked: the id to answer, the command, the
     project on screen and the session in front of the user, when one is. */
 export interface PickCall {
@@ -188,6 +210,7 @@ export type AppMessage =
   | StopEvent
   | ViewMessageEvent
   | SentEvent
+  | ToldEvent
   | CommandEvent
   | ({ type: "tool" } & ToolCall)
   | ({ type: "action" } & ActionCall)
@@ -292,13 +315,16 @@ export interface NotifyLine {
 
 /** The icons a mark can carry. */
 export type MarkIcon =
-  "pull-request" | "branch" | "issue" | "check" | "comment" | "dot";
+  "pull-request" | "branch" | "issue" | "check" | "comment" | "watch" | "dot";
 
-/** What a mark on a session's row says: an icon, a count, the state that
-    tints it and the words hovering it shows. */
+/** What a mark on a session's row says: an icon, a count or a word, the
+    state that tints it and the words hovering it shows. */
 export interface Mark {
   icon: MarkIcon;
   count?: number;
+  /** Drawn beside the icon in place of the count, 16 characters at
+      most. */
+  word?: string;
   state?: RowState | null;
   label?: string;
 }
@@ -311,6 +337,7 @@ export interface MarkLine {
   session: string;
   icon: MarkIcon | null;
   count?: number;
+  word?: string;
   state?: RowState | null;
   label?: string;
 }
@@ -345,6 +372,16 @@ export interface StartLine {
 export interface SendLine {
   type: "send";
   answers: string;
+  session: string;
+  text: string;
+}
+
+/** A line for a session the plugin heard from, unasked, from a plugin
+    whose manifest says `tells = "heard"`. */
+export interface TellLine {
+  type: "tell";
+  /** The plugin's own id for the line, which the `told` answer names. */
+  id: string;
   session: string;
   text: string;
 }
@@ -395,6 +432,7 @@ export type PluginMessage =
   | OpenUrlLine
   | StartLine
   | SendLine
+  | TellLine
   | ViewLine
   | ViewDataLine
   | PaletteLine;
