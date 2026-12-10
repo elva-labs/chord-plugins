@@ -27,6 +27,7 @@ import {
   VIEW,
 } from "./app.js";
 import { gh } from "./gh.js";
+import { Chosen } from "./chosen.js";
 import { Offers } from "./offers.js";
 import { page } from "./page.js";
 import { Pauses } from "./pauses.js";
@@ -64,6 +65,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     clock,
     pauses,
     reviews: new Reviews(),
+    chosen: new Chosen(),
     owned: (session) => watch.viewOf(session).lines.map((line) => line.pull),
     out: {
       notify: (project, text, target) => p.notify(project, text, null, target),

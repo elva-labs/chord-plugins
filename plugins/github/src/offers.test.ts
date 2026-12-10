@@ -17,22 +17,26 @@ import {
 import {
   ANSWER_MS,
   Offers,
+  repoOfShown,
   SENT_MS,
   targetOf,
   type PageData,
 } from "./offers.js";
 import type { Repo } from "./address.js";
+import { Chosen, KEPT_CHOSEN_MS } from "./chosen.js";
 import { Pauses } from "./pauses.js";
 import { Reviews } from "./reviews.js";
 
 const API = "/srv/orbit";
 const WEB = "/srv/web";
 const HOTFIX = "/srv/orbit-hotfix";
+const GHE = "/srv/ledger";
 const KEY = "github.com/orbit/api#42";
 const OTHER = { host: "github.com", owner: "acme", name: "tools" };
 
 let dir: string;
 let kept: Reviews[] = [];
+let saved: Chosen[] = [];
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "github-offers-"));
@@ -40,7 +44,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await Promise.all(kept.map((reviews) => reviews.save()));
+  await Promise.all(saved.map((chosen) => chosen.save()));
   kept = [];
+  saved = [];
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -103,18 +109,23 @@ function offers(asked: {
   const pauses = new Pauses();
   const reviews = new Reviews(join(dir, "reviews.json"));
   kept.push(reviews);
+  const chosen = new Chosen(join(dir, "chips.json"));
+  saved.push(chosen);
   const made = new Offers({
     gh,
     clock,
     pauses,
     reviews,
+    chosen,
     owned: (session) => asked.owned?.[session] ?? [],
     remotes: async (cwd) =>
       cwd === API || cwd === HOTFIX
         ? "remote.origin.url git@github.com:orbit/api.git\n"
         : cwd === WEB
           ? "remote.origin.url git@github.com:orbit/web.git\n"
-          : "",
+          : cwd === GHE
+            ? "remote.origin.url git@ghe.corp.example:pay/ledger.git\n"
+            : "",
     out: {
       notify: (project, text, target) =>
         said.notes.push({ project, text, target }),
@@ -129,7 +140,7 @@ function offers(asked: {
       offer: (project) => said.offers.push(project),
     },
   });
-  return { offers: made, said, clock, gh, pauses, reviews };
+  return { offers: made, said, clock, gh, pauses, reviews, chosen };
 }
 
 it("tells a review asked since the last look once, not those there when it started", async () => {
@@ -600,7 +611,7 @@ it("starts a session's chips at the project's repository and every one it opened
   expect(said.folds).toEqual(["s2"]);
 });
 
-it("keeps the chips a page chose for the session on screen, and counts the fold by them, until the session ends", async () => {
+it("keeps the chips a page chose for the session on screen, and counts the fold by them, across a session put away", async () => {
   const { offers: o, said } = offers({
     nodes: [{ number: 42 }, { number: 9, repo: OTHER }],
   });
@@ -648,8 +659,115 @@ it("keeps the chips a page chose for the session on screen, and counts the fold 
   expect(JSON.stringify(said.pages.get(API))).toBe(before);
 
   o.ended("s1");
+  expect(said.pages.get(API)?.chips.sessions.s1).toBeUndefined();
   o.told("s1", API, null);
+  expect(said.pages.get(API)?.chips.sessions.s1).toEqual([]);
+});
+
+it("keeps the chips chosen across a restart of the plugin, and lets go of a choice a month old", async () => {
+  const first = offers({ nodes: [{ number: 42 }] });
+  await first.offers.start();
+  await first.offers.opened(API);
+  first.offers.told("s1", API, null);
+  first.offers.told("s2", API, null);
+  first.offers.message(API, { do: "chips", session: "s1", repos: [] }, null);
+  first.offers.message(
+    API,
+    { do: "chips", session: null, repos: ["acme/tools"] },
+    null,
+  );
+  await first.chosen.save();
+
+  const again = offers({ nodes: [{ number: 42 }] });
+  again.clock.at = first.clock.now();
+  await again.offers.start();
+  await again.offers.opened(API);
+  again.offers.told("s1", API, null);
+  again.offers.told("s2", API, null);
+  expect(again.said.pages.get(API)?.chips).toEqual({
+    none: ["acme/tools"],
+    sessions: { s1: [], s2: ["orbit/api"] },
+  });
+
+  await again.chosen.save();
+  const later = offers({ nodes: [{ number: 42 }] });
+  later.clock.at = first.clock.now() + KEPT_CHOSEN_MS;
+  await later.offers.start();
+  await later.offers.opened(API);
+  later.offers.told("s1", API, null);
+  expect(later.said.pages.get(API)?.chips.sessions.s1).toEqual(["orbit/api"]);
+});
+
+it("leaves the project's repository out of the chips it starts with while its host is not searched", async () => {
+  const { offers: o, said } = offers({
+    nodes: [],
+    signedIn: [],
+    owned: { s1: [OTHER] },
+  });
+  await o.start();
+  await o.opened(GHE);
+  o.told("s1", GHE, null);
+  o.told("s2", GHE, null);
+  expect(said.pages.get(GHE)?.chips).toEqual({
+    none: [],
+    sessions: { s1: ["acme/tools"], s2: [] },
+  });
+});
+
+it("adds the repository of a pull request a session opens later to its chips and its fold's count, until it chooses", async () => {
+  const owned: Record<string, Repo[]> = {};
+  const { offers: o, said } = offers({
+    nodes: [{ number: 42 }, { number: 9, repo: OTHER }],
+    owned,
+  });
+  await o.start();
+  await o.opened(API);
+  o.told("s1", API, null);
+  expect(o.asksFor(API, "s1").map((ask) => ask.key)).toEqual([KEY]);
+
+  said.folds.length = 0;
+  owned.s1 = [OTHER];
+  o.changed();
+  expect(said.pages.get(API)?.chips.sessions.s1).toEqual([
+    "orbit/api",
+    "acme/tools",
+  ]);
+  expect(o.asksFor(API, "s1").map((ask) => ask.key)).toEqual([KEY, TOOLS]);
+  expect(said.folds).toEqual(["s1"]);
+
+  o.message(API, { do: "chips", session: "s1", repos: ["orbit/api"] }, null);
+  owned.s1 = [OTHER, { host: "github.com", owner: "orbit", name: "web" }];
+  o.changed();
   expect(said.pages.get(API)?.chips.sessions.s1).toEqual(["orbit/api"]);
+});
+
+it("reads a repository's name as the page gives it, and nothing that is not one", () => {
+  expect(repoOfShown("orbit/api")).toEqual({
+    host: "github.com",
+    owner: "orbit",
+    name: "api",
+  });
+  expect(repoOfShown("GHE.Corp.example:8443/Orbit/API")).toEqual({
+    host: "ghe.corp.example:8443",
+    owner: "Orbit",
+    name: "API",
+  });
+  expect(repoOfShown("ghe.corp.example/orbit/api.js")?.name).toBe("api.js");
+  for (const wrong of [
+    "",
+    "api",
+    "../api",
+    "orbit/..",
+    "orbit/.",
+    "a/b/c/d",
+    "orbit/api ",
+    "-host./orbit/api",
+    "host:99999999/orbit/api",
+    `orbit/${"a".repeat(101)}`,
+    "orbit//api",
+  ]) {
+    expect(repoOfShown(wrong)).toBeNull();
+  }
 });
 
 it("reads the user's own pull requests on every host, and in each chip's repository, once the page is opened", async () => {
@@ -767,7 +885,7 @@ it("keeps the project's repository as a chip while a Refresh reads the remotes a
   await reading;
 });
 
-it("forgets a project's chips, and stops reading the user's pull requests for it, when it closes", async () => {
+it("keeps a project's chips, and stops reading the user's pull requests for it, when it closes", async () => {
   const { offers: o, said, gh } = offers({ nodes: [] });
   await o.start();
   await o.opened(API);
@@ -777,7 +895,7 @@ it("forgets a project's chips, and stops reading the user's pull requests for it
   o.closed(API);
   gh.calls.length = 0;
   await o.opened(API);
-  expect(said.pages.get(API)?.chips.none).toEqual(["orbit/api"]);
+  expect(said.pages.get(API)?.chips.none).toEqual([]);
   expect(
     gh.calls.filter((call) => call.args.join(" ").includes("author:@me")),
   ).toEqual([]);

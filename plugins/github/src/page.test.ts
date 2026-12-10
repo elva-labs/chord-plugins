@@ -66,6 +66,11 @@ class Element {
     this.focused = true;
   }
 
+  /** Moves the pointer onto it. */
+  hover(): void {
+    for (const fn of this.#listeners.mouseenter ?? []) fn();
+  }
+
   contains(other: unknown): boolean {
     return other === this || this.all().includes(other as Element);
   }
@@ -469,23 +474,18 @@ it("adds and takes away repositories in the picker, which stays open until Escap
   const add = byId.get("add") as Element;
   const menu = byId.get("menu") as Element;
   const options = byId.get("options") as Element;
-  const offered = () =>
-    options.children.map(
-      (one) =>
-        `${one.children[0]?.textContent}${one.attributes["aria-checked"] === "true" ? " ✓" : ""}`,
-    );
   add.click();
   expect(menu.hidden).toBe(false);
   expect(add.attributes["aria-expanded"]).toBe("true");
   expect(byId.get("find")?.focused).toBe(true);
-  expect(offered()).toEqual([
+  expect(offered(options)).toEqual([
     "orbit/sdk ✓",
     "acme/tools",
-    "ghe.corp.example/pay/ledger",
     "orbit/api",
+    "ghe.corp.example/pay/ledger",
   ]);
 
-  options.children[3]?.click();
+  options.children[2]?.click();
   expect(sent.at(-1)).toEqual({
     do: "chips",
     session: "s1",
@@ -494,12 +494,6 @@ it("adds and takes away repositories in the picker, which stays open until Escap
   expect(menu.hidden).toBe(false);
   expect(chipsOn(byId)).toEqual(["orbit/sdk", "orbit/api"]);
   expect(keysIn(rows)).toEqual(["a", "b"]);
-  expect(offered()).toEqual([
-    "orbit/sdk ✓",
-    "orbit/api ✓",
-    "acme/tools",
-    "ghe.corp.example/pay/ledger",
-  ]);
 
   options.children[0]?.click();
   expect(sent.at(-1)).toEqual({
@@ -509,7 +503,7 @@ it("adds and takes away repositories in the picker, which stays open until Escap
   });
 
   (byId.get("find") as Element).type_("LEDG");
-  expect(offered()).toEqual(["ghe.corp.example/pay/ledger"]);
+  expect(offered(options)).toEqual(["ghe.corp.example/pay/ledger"]);
   menu.press("Enter");
   expect(chipsOn(byId)).toEqual(["orbit/api", "ghe.corp.example/pay/ledger"]);
   (byId.get("find") as Element).type_("nothing");
@@ -523,6 +517,58 @@ it("adds and takes away repositories in the picker, which stays open until Escap
   expect(menu.hidden).toBe(true);
 });
 
+/** The picker's rows, a ticked one marked. */
+function offered(options: Element): string[] {
+  return options.children.map(
+    (one) =>
+      `${one.children[0]?.textContent}${one.attributes["aria-checked"] === "true" ? " ✓" : ""}`,
+  );
+}
+
+it("keeps the picker's order while it is open, so the keys and the pointer stay on the row they are on", () => {
+  const { hooks, byId, sent } = load();
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/sdk"] } }));
+  const menu = byId.get("menu") as Element;
+  const options = byId.get("options") as Element;
+  (byId.get("add") as Element).click();
+  menu.press("ArrowDown");
+  menu.press("ArrowDown");
+  expect(options.children[2]?.className).toContain("focus");
+  menu.press("Enter");
+  expect(offered(options)).toEqual([
+    "orbit/sdk ✓",
+    "acme/tools",
+    "orbit/api ✓",
+    "ghe.corp.example/pay/ledger",
+  ]);
+  expect(options.children[2]?.className).toContain("focus");
+  menu.press("Enter");
+  expect(sent.slice(-2)).toEqual([
+    { do: "chips", session: "s1", repos: ["orbit/sdk", "orbit/api"] },
+    { do: "chips", session: "s1", repos: ["orbit/sdk"] },
+  ]);
+
+  hooks.data?.(
+    spread({ none: [], sessions: { s1: ["orbit/sdk", "orbit/api"] } }),
+  );
+  expect(offered(options)[2]).toBe("orbit/api ✓");
+
+  options.children[3]?.hover();
+  expect(
+    options.children.map((one) => one.className.includes("focus")),
+  ).toEqual([false, false, false, true]);
+
+  menu.press("Escape");
+  (byId.get("add") as Element).click();
+  expect(offered(options)).toEqual([
+    "orbit/sdk ✓",
+    "orbit/api ✓",
+    "acme/tools",
+    "ghe.corp.example/pay/ledger",
+  ]);
+});
+
 it("keeps the chips of a session the plugin does not know yet as the project's", () => {
   const { hooks, byId, sent } = load();
   hooks.context?.({ session: "new" });
@@ -532,19 +578,34 @@ it("keeps the chips of a session the plugin does not know yet as the project's",
   expect(sent.at(-1)).toEqual({ do: "chips", session: null, repos: [] });
 });
 
-it("brings in the repository of a pull request a notification named that the chips leave out", () => {
+it("shows the repository of a pull request a notification named that the chips leave out, without keeping it", () => {
   const { hooks, byId, rows, sent } = load();
-  hooks.data?.(spread({ none: ["orbit/api"], sessions: {} }));
+  hooks.context?.({ session: "s1" });
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/api"] } }));
   hooks.target?.("pr/b");
-  expect(sent.at(-1)).toEqual({
-    do: "chips",
-    session: null,
-    repos: ["orbit/api", "orbit/sdk"],
-  });
+  expect(sent).toEqual([{ do: "ready" }]);
   expect(chipsOn(byId)).toEqual(["orbit/api", "orbit/sdk"]);
   expect(rows.querySelectorAll(".hl").map((one) => one.dataset.key)).toEqual([
     "b",
   ]);
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/api"] } }));
+  expect(chipsOn(byId)).toEqual(["orbit/api", "orbit/sdk"]);
+
+  const chips = byId.get("chips") as Element;
+  chips.children[1]?.children[1]?.click();
+  expect(sent).toEqual([{ do: "ready" }]);
+  expect(chipsOn(byId)).toEqual(["orbit/api"]);
+
+  hooks.target?.("pr/b");
+  chips.children[0]?.children[1]?.click();
+  expect(sent.at(-1)).toEqual({ do: "chips", session: "s1", repos: [] });
+  expect(chipsOn(byId)).toEqual(["(All repositories)"]);
+
+  hooks.data?.(spread({ none: [], sessions: { s1: ["orbit/api"] } }));
+  hooks.target?.("pr/b");
+  hooks.context?.({ session: "s2" });
+  hooks.context?.({ session: "s1" });
+  expect(chipsOn(byId)).toEqual(["orbit/api"]);
 });
 
 it("says what is in the way only on a host a chip is on, or on any with none", () => {

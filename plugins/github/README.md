@@ -155,17 +155,20 @@ no open project is on a host that is searched, so use Refresh then.
 
 A row of repository chips beside the title keeps the page to those
 repositories. They are the chips of the session on screen, and start as
-the project's repository and every repository the session opened a pull
-request in. A chip's cross takes it away, and the "+" opens a picker of
-the repositories with a pull request on the page, where typing narrows the
-list and a click or Enter ticks or unticks one; Escape or a click away
-closes it. With no chips the page shows every repository. What a session
-chose is kept for it until it ends or the plugin stops, and a pull request
-it opens later adds no chip once it has chosen. While none of the
-project's sessions is on screen, the page has the project's own chips,
-starting as its repository. A notification for a pull request the chips
-leave out adds its repository as a chip. A problem on a host shows on the
-page only while a chip is on that host, or while there are no chips.
+the project's repository, while its host is one searched, and every
+repository the session opened a pull request in. A chip's cross takes it
+away, and the "+" opens a picker of the repositories with a pull request
+on the page, the chosen ones first, where typing narrows the list and a
+click or Enter ticks or unticks one; the list keeps its order while it is
+open, and Escape or a click away closes it. With no chips the page shows
+every repository. What a session chose is kept for it, across a session
+put away and a restart of the plugin or the app, and a pull request it
+opens later adds no chip once it has chosen. While none of the project's
+sessions is on screen, the page has the project's own chips, starting as
+its repository. A notification for a pull request the chips leave out
+shows its repository as one more chip on the page, which is not kept and
+goes when another session comes on screen. A problem on a host shows on
+the page only while a chip is on that host, or while there are no chips.
 
 ## When it reads
 
@@ -233,5 +236,8 @@ the agent.
 session owns, keyed by the agent's session id, so they outlast the plugin
 and the app. A pull request merged or closed three days ago goes, so does a
 session not seen for a month, and past 200 sessions or 50 pull requests a
-session the oldest go first. `WORKBENCH_GITHUB_HOME` puts that directory
-under a home of its own, which is what the tests use.
+session the oldest go first. The chips chosen are in `chips.json` beside
+it, by session id and by project, until a month after a choice was last
+made or its session last seen, and at most 200 of each.
+`WORKBENCH_GITHUB_HOME` puts that directory under a home of its own, which
+is what the tests use.

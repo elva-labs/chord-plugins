@@ -20,6 +20,7 @@ import type { StartOptions } from "@elva-labs/workbench-plugin";
 import { repoKey, type Repo } from "./address.js";
 import { timeOf } from "./app.js";
 import type { Gh, Trouble } from "./gh.js";
+import type { Chosen } from "./chosen.js";
 import { readMine, type Mine, type Scope } from "./mine.js";
 import type { Pauses } from "./pauses.js";
 import { placeOf, type Place, type Remotes } from "./place.js";
@@ -74,6 +75,8 @@ export interface OfferNeeds {
   out: OfferOut;
   /** The repositories a session opened pull requests in. */
   owned?: (session: string) => Repo[];
+  /** The chips chosen by hand, kept on disk. */
+  chosen: Chosen;
 }
 
 /** Where a review asked stands. */
@@ -196,9 +199,7 @@ export class Offers {
   readonly #hosts = new Map<string, Host>();
   /** The projects whose page has been opened. */
   readonly #opened = new Set<string>();
-  /** The repositories chosen by hand, by session id, or by project for
-      the page while none of its sessions is on screen. */
-  readonly #chosen = new Map<string, Repo[]>();
+  readonly #chosen: Chosen;
   /** The user's pull requests, by the key of the repository searched or
       by the host searched whole. */
   readonly #own = new Map<string, Own>();
@@ -236,12 +237,17 @@ export class Offers {
     this.#reviews = needs.reviews;
     this.#out = needs.out;
     this.#owned = needs.owned ?? (() => []);
+    this.#chosen = needs.chosen;
     this.schedule = new Schedule(needs.clock, () => this.#read());
   }
 
-  /** Reads the review sessions kept on disk. */
+  /** Reads the review sessions and the chosen chips kept on disk. */
   async start(): Promise<void> {
-    await this.#reviews.load(this.#clock.now());
+    const now = this.#clock.now();
+    await Promise.all([
+      this.#reviews.load(now),
+      this.#chosen.load(now, (repo) => repoOfShown(repo) !== null),
+    ]);
   }
 
   /** Stops the timer. */
@@ -263,7 +269,6 @@ export class Offers {
     this.#places.delete(project);
     this.#pages.delete(project);
     this.#opened.delete(project);
-    this.#chosen.delete(project);
   }
 
   /** Whether a project's overview is offered: its repository is on a host
@@ -294,16 +299,23 @@ export class Offers {
   }
 
   /** The repositories a session's page shows and its fold counts: those
-      chosen by hand, or else the project's repository and every one the
-      session opened a pull request in. With no session, the project's
-      page while none of its sessions is on screen. None is every
-      repository. */
+      chosen by hand, or else the project's repository, while it is on a
+      host searched, and every one the session opened a pull request in.
+      With no session, the project's page while none of its sessions is on
+      screen. None is every repository. */
   chipsOf(project: string, session: string | null): Repo[] {
-    const chosen = this.#chosen.get(session ?? project);
-    if (chosen !== undefined) return chosen;
+    const chosen =
+      session === null
+        ? this.#chosen.ofProject(project)
+        : this.#chosen.ofSession(session);
+    if (chosen !== null) {
+      return chosen
+        .map(repoOfShown)
+        .filter((repo): repo is Repo => repo !== null);
+    }
     const base = this.#places.get(project)?.base;
     const repos = [
-      ...(base ? [base] : []),
+      ...(base && this.#hosts.has(base.host) ? [base] : []),
       ...(session === null ? [] : this.#owned(session)),
     ];
     const seen = new Set<string>();
@@ -338,6 +350,9 @@ export class Offers {
     if (key !== null && this.#reviews.started(key, id, project, this.#now())) {
       void this.#reviews.save().catch(() => undefined);
     }
+    if (this.#chosen.seen(id, this.#now())) {
+      void this.#chosen.save().catch(() => undefined);
+    }
     this.#send();
   }
 
@@ -345,7 +360,6 @@ export class Offers {
   ended(id: string): void {
     this.#sessions.delete(id);
     this.#folds.delete(id);
-    this.#chosen.delete(id);
     if (this.#reviews.ended(id)) {
       void this.#reviews.save().catch(() => undefined);
     }
@@ -530,7 +544,10 @@ export class Offers {
         chosen.push(repo);
       }
     }
-    this.#chosen.set(session ?? project, chosen);
+    const shown = chosen.map(shownAs);
+    if (session === null) this.#chosen.setProject(project, shown, this.#now());
+    else this.#chosen.setSession(session, shown, this.#now());
+    void this.#chosen.save().catch(() => undefined);
     this.#send();
     const unread = chosen.some((repo) => !this.#own.has(repoKey(repo)));
     if (this.#opened.has(project) && unread) void this.schedule.now();

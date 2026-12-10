@@ -107,8 +107,8 @@ svg.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-widt
 svg.s { width: 12px; height: 12px; }
 .ovw { padding: 16px 22px 40px; }
 .ov-top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
-.ov-top h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.ov-top .upd { margin-left: auto; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.ov-top h2 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; flex: none; }
+.ov-top .upd { flex: none; margin-left: auto; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .ov-top .upd button { color: var(--ink-2); display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; }
 .ov-top .upd button:hover { background: var(--surface-2); color: var(--accent); }
 .ov-trouble { margin: 8px 0 0; padding: 7px 10px; border-radius: var(--radius); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--del) 45%, transparent); font-size: 12px; color: var(--ink-2); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -126,7 +126,9 @@ svg.s { width: 12px; height: 12px; }
 .ov-top .fadd { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--ink-3); }
 .ov-top .fadd svg { width: 12px; height: 12px; }
 .ov-top .fadd:hover, .ov-top .fadd.open { background: var(--surface-2); color: var(--ink); }
-.rmenu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 5; width: 300px; max-height: 320px; display: flex; flex-direction: column; padding: 4px; border-radius: calc(var(--radius) + 2px); background: var(--surface); box-shadow: 0 0 0 1px var(--divider), 0 12px 32px color-mix(in srgb, black 24%, transparent); font-size: 12.5px; }
+.rmenu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 5; width: 300px; max-width: calc(100vw - 24px); max-height: 320px; display: flex; flex-direction: column; padding: 4px; border-radius: calc(var(--radius) + 2px); background: var(--surface); box-shadow: 0 0 0 1px var(--divider), 0 12px 32px color-mix(in srgb, black 24%, transparent); font-size: 12.5px; }
+/* The app sends no hover token, so the field's ground is mixed from the
+   surface and the ink as the app mixes its own. */
 .rmenu .find { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-bottom: 4px; border-radius: 5px; background: color-mix(in srgb, var(--surface) 90%, var(--ink) 10%); color: var(--ink-3); }
 .rmenu .find svg { width: 12px; height: 12px; }
 .rmenu .find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; caret-color: var(--accent); }
@@ -136,7 +138,7 @@ svg.s { width: 12px; height: 12px; }
 .rmenu .opt > span { overflow: hidden; text-overflow: ellipsis; }
 .rmenu .opt .host { color: var(--ink-3); }
 .rmenu .opt.on { color: var(--ink); }
-.rmenu .opt.focus, .rmenu .opt:hover { background: var(--accent-soft); color: var(--ink); }
+.rmenu .opt.focus { background: var(--accent-soft); color: var(--ink); }
 .rmenu .opt .tick { color: var(--accent); display: grid; place-items: center; }
 .rmenu .opt .tick svg { width: 12px; height: 12px; }
 .rmenu .none { padding: 5px 8px; color: var(--ink-3); }
@@ -221,6 +223,8 @@ const SCRIPT = `
   var target = null;
   var session = null;
   var focused = 0;
+  var order = null;
+  var extra = [];
 
   function send(payload) { if (bridge) bridge.send(payload); }
 
@@ -433,10 +437,29 @@ const SCRIPT = `
     return session !== null && sessions && Array.isArray(sessions[session]) ? session : null;
   }
 
-  function chips() {
+  // The chips kept for the session on screen, as the plugin has them.
+  function kept() {
     if (shown === null || !shown.chips) return [];
     var key = keyed();
     return strings(key === null ? shown.chips.none : shown.chips.sessions[key]);
+  }
+
+  // The chips shown: those kept, and the repositories of pull requests a
+  // notification named that they leave out, which are shown and not kept.
+  function chips() {
+    var list = kept();
+    if (list.length === 0) return list;
+    return list.concat(extra.filter(function (repo) { return !within(repo, list); }));
+  }
+
+  function only(repo) {
+    var list = kept();
+    return list.length > 0 && !within(repo, list) && extra.some(function (one) { return lower(one) === lower(repo); });
+  }
+
+  function unshow(repo) {
+    extra = extra.filter(function (one) { return lower(one) !== lower(repo); });
+    draw();
   }
 
   function within(repo, list) {
@@ -481,11 +504,19 @@ const SCRIPT = `
       clear.setAttribute("aria-label", "Remove " + repo);
       clear.appendChild(svg("x"));
       clear.addEventListener("click", function () {
-        choose(list.filter(function (one) { return one !== repo; }));
+        if (only(repo)) unshow(repo);
+        else choose(kept().filter(function (one) { return lower(one) !== lower(repo); }));
       });
       chip.appendChild(clear);
       chipsEl.appendChild(chip);
     });
+  }
+
+  // The picker sorts a repository by its owner and name, then its host,
+  // github.com's first.
+  function sortKey(repo) {
+    var parts = lower(repo).split("/");
+    return parts.length === 3 ? parts[1] + "/" + parts[2] + "\u0000" + parts[0] : parts.join("/") + "\u0000";
   }
 
   // The repositories the picker offers: the chosen ones first, then every
@@ -502,23 +533,46 @@ const SCRIPT = `
     var others = [];
     allRows().forEach(function (row) { others.push(row.repo); });
     (allMine() || []).forEach(function (row) { others.push(row.repo); });
-    others.sort(function (a, b) { return lower(a) < lower(b) ? -1 : lower(a) > lower(b) ? 1 : 0; });
+    others.sort(function (a, b) { return sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0; });
     others.forEach(add);
     var typed = lower(findEl.value || "").trim();
     return typed ? out.filter(function (repo) { return lower(repo).indexOf(typed) !== -1; }) : out;
   }
 
   function toggle(repo) {
-    var list = chips();
+    if (only(repo)) return unshow(repo);
+    var list = kept();
     choose(within(repo, list) && list.length > 0
       ? list.filter(function (one) { return lower(one) !== lower(repo); })
       : list.concat([repo]));
   }
 
+  // What the picker lists, in the order it had when it opened or was last
+  // typed in, so a tick never moves a row from under the pointer; one that
+  // came since goes at the end.
+  function listed(list) {
+    var now = choices(list);
+    if (order === null) order = now;
+    var at = function (repo) {
+      for (var i = 0; i < order.length; i++) if (lower(order[i]) === lower(repo)) return i;
+      return order.length;
+    };
+    return now.map(function (repo, i) { return { repo: repo, at: at(repo), i: i }; })
+      .sort(function (a, b) { return a.at - b.at || a.i - b.i; })
+      .map(function (one) { return one.repo; });
+  }
+
+  function lit() {
+    Array.prototype.forEach.call(optionsEl.children, function (node, at) {
+      if (at === focused) node.classList.add("focus");
+      else node.classList.remove("focus");
+    });
+  }
+
   function drawOptions() {
     optionsEl.replaceChildren();
     var list = chips();
-    var offered = choices(list);
+    var offered = listed(list);
     if (focused >= offered.length) focused = Math.max(0, offered.length - 1);
     if (offered.length === 0) {
       optionsEl.appendChild(el("div", "none", findEl.value ? "No repository matches." : "No repositories yet."));
@@ -542,6 +596,10 @@ const SCRIPT = `
         toggle(repo);
         findEl.focus();
       });
+      opt.addEventListener("mouseenter", function () {
+        focused = at;
+        lit();
+      });
       optionsEl.appendChild(opt);
     });
   }
@@ -554,13 +612,23 @@ const SCRIPT = `
     addEl.setAttribute("aria-expanded", "true");
     findEl.value = "";
     focused = 0;
+    order = null;
+    menuEl.style.left = "";
     drawOptions();
     findEl.focus();
+    // A card that would run past the page's right edge moves left.
+    var room = document.documentElement.clientWidth;
+    if (menuEl.getBoundingClientRect && room) {
+      var card = menuEl.getBoundingClientRect();
+      var over = Math.min(card.right - (room - 8), card.left - 8);
+      if (card.width < room && over > 0) menuEl.style.left = -over + "px";
+    }
   }
 
   function closeMenu() {
     if (!opened()) return;
     menuEl.hidden = true;
+    order = null;
     addEl.classList.remove("open");
     addEl.setAttribute("aria-expanded", "false");
   }
@@ -633,12 +701,14 @@ const SCRIPT = `
       if (node.dataset.key === key) found = node;
     });
     // A pull request the chips leave out brings its repository in as one
-    // more chip.
+    // more chip, shown and not kept, since following a notification is no
+    // choice of what to see.
     if (found === null) {
       var list = chips();
       var hidden = allRows().filter(function (row) { return row.key === key && !within(row.repo, list); })[0];
       if (hidden) {
-        choose(list.concat([hidden.repo]));
+        extra.push(hidden.repo);
+        draw();
         return;
       }
     }
@@ -660,9 +730,9 @@ const SCRIPT = `
   document.getElementById("refresh").addEventListener("click", function () { send({ do: "refresh" }); });
   document.getElementById("again").addEventListener("click", function () { send({ do: "refresh" }); });
   addEl.addEventListener("click", function () { if (opened()) closeMenu(); else openMenu(); });
-  findEl.addEventListener("input", function () { focused = 0; drawOptions(); });
+  findEl.addEventListener("input", function () { focused = 0; order = null; drawOptions(); });
   menuEl.addEventListener("keydown", function (event) {
-    var count = choices(chips()).length;
+    var count = listed(chips()).length;
     if (event.key === "Escape") {
       event.preventDefault();
       closeMenu();
@@ -674,7 +744,7 @@ const SCRIPT = `
       drawOptions();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      var repo = choices(chips())[focused];
+      var repo = listed(chips())[focused];
       if (repo !== undefined) toggle(repo);
     }
   });
@@ -689,6 +759,7 @@ const SCRIPT = `
       var now = context && typeof context.session === "string" ? context.session : null;
       if (now === session) return;
       session = now;
+      extra = [];
       closeMenu();
       draw();
     });
