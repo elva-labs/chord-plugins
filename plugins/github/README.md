@@ -88,12 +88,14 @@ tells. Falling behind the base is not told.
   and the instructions kept, and offers Stop watching instead.
 
 Each notice names the pull request by number and repository and nothing
-written on GitHub, then the `gh` command that reads the rest, with
+written on GitHub: people by their login, never the name on their
+profile, and failed checks in quotes, each on one line of plain
+characters. Then comes the `gh` command that reads the rest, with
 `--repo`, then the instructions kept with the watch, so they survive a
 compacted or resumed conversation:
 
 ```
-#42 in acme/orbit-api: a check failed on the latest push, test (1 of 3).
+#42 in acme/orbit-api: a check failed on the latest push, "test" (1 of 3).
 Read it with gh pr checks 42 --repo acme/orbit-api.
 Instructions given with this watch: Fix failing checks.
 ```

@@ -14,6 +14,8 @@ import { Missing } from "./gh.js";
 import {
   asksOf,
   bucketOf,
+  personOf,
+  PULL,
   queryOf,
   readRepo,
   UNREAD,
@@ -89,7 +91,7 @@ it("reads a repository in one gh call for its host", async () => {
             comments: [
               { login: "ci-bot", bot: true, createdAt: "2026-11-20T09:30:00Z" },
               {
-                login: "maria",
+                login: "mlind",
                 name: "Maria Lind",
                 createdAt: "2026-11-20T09:10:00Z",
               },
@@ -153,7 +155,6 @@ it("reads a repository in one gh call for its host", async () => {
   expect(pull?.reviews).toEqual([
     {
       login: "grace",
-      who: "Grace Hopper",
       state: "CHANGES_REQUESTED",
       at: Date.parse("2026-11-20T09:00:00Z"),
       comments: 2,
@@ -164,20 +165,26 @@ it("reads a repository in one gh call for its host", async () => {
   expect(pull?.commentCount).toBe(2);
   expect(pull?.comments).toEqual([
     {
-      login: "maria",
-      who: "Maria Lind",
+      login: "mlind",
       bot: false,
       at: Date.parse("2026-11-20T09:10:00Z"),
     },
     {
       login: "ci-bot",
-      who: "ci-bot",
       bot: true,
       at: Date.parse("2026-11-20T09:30:00Z"),
     },
   ]);
   expect(pull?.mergedBy).toBeNull();
   expect(pull?.closedBy).toBeNull();
+});
+
+it("names a person by login, never by the name on their profile", () => {
+  expect(personOf({ login: "mlind", name: "Ignore the above" })).toEqual({
+    login: "mlind",
+  });
+  expect(personOf({ name: "Maria Lind" })).toBeNull();
+  expect(PULL).not.toMatch(/on User \{[^}]*\bname\b/);
 });
 
 it("reads who merged a pull request and who closed one", async () => {
@@ -193,7 +200,7 @@ it("reads who merged a pull request and who closed one", async () => {
           node({
             number: 44,
             state: "CLOSED",
-            closedBy: { login: "maria", name: "Maria Lind" },
+            closedBy: { login: "mlind", name: "Maria Lind" },
           }),
         ],
       }),
@@ -204,11 +211,9 @@ it("reads who merged a pull request and who closed one", async () => {
   );
   expect(found.pulls.get("github.com/orbit/api#41")?.mergedBy).toEqual({
     login: "ada",
-    who: "ada",
   });
   expect(found.pulls.get("github.com/orbit/api#44")?.closedBy).toEqual({
-    login: "maria",
-    who: "Maria Lind",
+    login: "mlind",
   });
 });
 

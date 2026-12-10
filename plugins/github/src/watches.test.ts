@@ -93,7 +93,7 @@ it("tells a session once when a check fails, with the instructions, and once it 
       id: "t1",
       session: "ada",
       text: [
-        "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+        '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
         "Read it with gh pr checks 42 --repo orbit/api.",
         `Instructions given with this watch: ${KEPT}`,
       ].join("\n"),
@@ -116,7 +116,7 @@ it("tells a session once when a check fails, with the instructions, and once it 
 it("tells what already needs action at once when a watch starts", () => {
   const at = started({ checks: [fail("lint")], mergeable: "CONFLICTING" });
   expect(at.tells[0]?.text.split("\n")).toEqual([
-    "#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, lint (1 of 1).",
+    '#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, "lint" (1 of 1).',
     "Read it with gh pr view 42 --repo orbit/api.",
     `Instructions given with this watch: ${KEPT}`,
   ]);
@@ -124,10 +124,7 @@ it("tells what already needs action at once when a watch starts", () => {
 
 it("ends the watch on the merge, told once without the instructions, and shows it on the mark for a while", async () => {
   const at = started();
-  at.kept.read(
-    pull({ state: "MERGED", mergedBy: { login: "ada", who: "Ada" } }),
-    "ada",
-  );
+  at.kept.read(pull({ state: "MERGED", mergedBy: { login: "ada" } }), "ada");
   expect(at.tells.map((one) => one.text)).toEqual([
     "#42 in orbit/api was merged into main by you. The watch on it has ended.",
   ]);
@@ -153,12 +150,9 @@ it("ends the watch on the merge, told once without the instructions, and shows i
 
 it("ends the watch on a close, by whom", () => {
   const at = started();
-  at.kept.read(
-    pull({ state: "CLOSED", closedBy: { login: "maria", who: "Maria Lind" } }),
-    "ada",
-  );
+  at.kept.read(pull({ state: "CLOSED", closedBy: { login: "mlind" } }), "ada");
   expect(at.tells[0]?.text).toBe(
-    "#42 in orbit/api was closed by Maria Lind. The watch on it has ended.",
+    "#42 in orbit/api was closed by mlind. The watch on it has ended.",
   );
   at.kept.told("t1", "ada", "delivered");
   expect(at.kept.endOf("ada")?.kind).toBe("closed");
@@ -192,8 +186,7 @@ it("keeps what a session away could not take, and tells it in one line once it i
       checks: [fail("test")],
       reviews: [
         {
-          login: "maria",
-          who: "Maria Lind",
+          login: "mlind",
           state: "APPROVED",
           at: 1,
           comments: 0,
@@ -207,7 +200,7 @@ it("keeps what a session away could not take, and tells it in one line once it i
 
   at.kept.back("ada");
   expect(at.tells[1]?.text.split("\n")[0]).toBe(
-    "#42 in orbit/api: a check failed on the latest push, test (1 of 1), and Maria Lind approved.",
+    '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1), and mlind approved.',
   );
   at.kept.told("t2", "ada", "delivered");
   at.kept.back("ada");
@@ -221,7 +214,7 @@ it("puts a line the app refused, or could not tell, on the row instead", () => {
   expect(at.notes).toEqual([
     [
       "ada",
-      "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+      '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
     ],
   ]);
 
@@ -245,7 +238,7 @@ it("puts a line for a gone session on its row and ends its watches, so nothing m
   expect(at.notes).toEqual([
     [
       "ada",
-      "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+      '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
     ],
   ]);
   expect(at.kept.watched("ada")).toEqual([]);
@@ -318,7 +311,7 @@ it("takes a kept pull request as first seen when what was looked at is unsound, 
     at.kept.read(pull({ checks: [fail("test")] }), "ada"),
   ).not.toThrow();
   expect(at.tells[1]?.text.split("\n")[0]).toBe(
-    "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+    '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
   );
 });
 
@@ -332,7 +325,7 @@ it("tells a busy terminal's held line again with what came since, in its place, 
     "ada",
   );
   expect(at.tells[1]?.text.split("\n")[0]).toBe(
-    "#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, test (1 of 1).",
+    '#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, "test" (1 of 1).',
   );
   at.kept.told("t1", "ada", "dropped");
   expect(at.notes).toEqual([]);
@@ -391,7 +384,7 @@ it("tells the notices of several pull requests in one line", () => {
   at.kept.ready();
   expect(at.tells.map((one) => one.text)).toEqual([
     [
-      "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+      '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
       "Read it with gh pr checks 42 --repo orbit/api.",
       `Instructions given with this watch: ${KEPT}`,
       "",
@@ -424,7 +417,7 @@ it("keeps watches and what is still to tell across a restart, and tells it once 
   expect(second.tells).toEqual([]);
   second.kept.ready();
   expect(second.tells[0]?.text.split("\n")[0]).toBe(
-    "#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, test (1 of 1).",
+    '#42 in orbit/api: it conflicts with main now, and a check failed on the latest push, "test" (1 of 1).',
   );
   second.kept.read(
     pull({ headOid: "d4", checks: [fail("test")], mergeable: "CONFLICTING" }),

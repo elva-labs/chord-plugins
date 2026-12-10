@@ -84,7 +84,7 @@ function others<T extends { login: string }>(
     user. */
 function byOf(person: Pull["mergedBy"], viewer: string | null): string | null {
   if (person === null) return null;
-  return person.login === viewer ? "you" : person.who;
+  return person.login === viewer ? "you" : person.login;
 }
 
 /**
@@ -129,7 +129,7 @@ export function first(
       if (review.state !== "CHANGES_REQUESTED") continue;
       events.push({
         kind: "review",
-        who: review.who,
+        who: review.login,
         state: "CHANGES_REQUESTED",
         comments: review.comments,
       });
@@ -213,7 +213,7 @@ export function since(
     }
     events.push({
       kind: "review",
-      who: review.who,
+      who: review.login,
       state: review.state as "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED",
       comments: review.comments,
     });
@@ -231,7 +231,7 @@ export function since(
   const count = fresh.length + botReviews + unread;
   if (count > 0) {
     const people = [
-      ...new Set(fresh.filter((one) => !one.bot).map((one) => one.who)),
+      ...new Set(fresh.filter((one) => !one.bot).map((one) => one.login)),
     ];
     events.push({ kind: "comments", count, people, bots });
   }

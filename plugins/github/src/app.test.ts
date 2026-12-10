@@ -47,7 +47,7 @@ const running = (name: string): Check => ({ name, bucket: "pending" });
 const skipped = (name: string): Check => ({ name, bucket: "skipping" });
 
 function review(who: string, state: string, at = NOW): Pull["reviews"][number] {
-  return { login: who.toLowerCase(), who, state, at, comments: 0, bot: false };
+  return { login: who, state, at, comments: 0, bot: false };
 }
 
 function line(over: Partial<Pull> = {}, more: Partial<Line> = {}): Line {
@@ -678,20 +678,22 @@ it("marks a watched pull request with the eye and a word for how it stands, and 
     "failed",
     "Watching #42: a check failed, test",
   ]);
-  expect(
-    word({ reviews: [review("Maria Lind", "CHANGES_REQUESTED")] }),
-  ).toEqual(["changes asked", "failed", "Watching #42: changes requested"]);
+  expect(word({ reviews: [review("mlind", "CHANGES_REQUESTED")] })).toEqual([
+    "changes asked",
+    "failed",
+    "Watching #42: changes requested",
+  ]);
   expect(word({ mergeable: "CONFLICTING", mergeState: "DIRTY" })).toEqual([
     "conflicts",
     "failed",
     "Watching #42: conflicts with main",
   ]);
-  expect(word({ checks: [running("test")], asked: ["Maria Lind"] })).toEqual([
+  expect(word({ checks: [running("test")], asked: ["mlind"] })).toEqual([
     "checks running",
     "busy",
     "Watching #42: checks running",
   ]);
-  expect(word({ asked: ["Maria Lind"] })).toEqual([
+  expect(word({ asked: ["mlind"] })).toEqual([
     "review asked",
     "waiting",
     "Watching #42: review asked",

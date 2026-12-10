@@ -18,7 +18,6 @@ function review(
 ): Pull["reviews"][number] {
   return {
     login,
-    who: login === "maria" ? "Maria Lind" : login,
     state,
     at,
     comments,
@@ -27,7 +26,7 @@ function review(
 }
 
 function comment(login: string, at: number, bot = false) {
-  return { login, who: login === "maria" ? "Maria Lind" : login, bot, at };
+  return { login, bot, at };
 }
 
 /** Watches a pull request through its states in turn, and answers with
@@ -52,8 +51,8 @@ it("tells nothing on first sight of a pull request that needs nothing", () => {
     watched([
       {
         checks: [pass("test"), running("lint")],
-        reviews: [review("maria", "APPROVED")],
-        comments: [comment("maria", NOW)],
+        reviews: [review("mlind", "APPROVED")],
+        comments: [comment("mlind", NOW)],
       },
     ]).start,
   ).toEqual([]);
@@ -64,7 +63,7 @@ it("tells at once what already needs action when the watch starts", () => {
     watched([
       {
         checks: [fail("test"), pass("lint")],
-        reviews: [review("maria", "CHANGES_REQUESTED", NOW, 2)],
+        reviews: [review("mlind", "CHANGES_REQUESTED", NOW, 2)],
         decision: "CHANGES_REQUESTED",
         mergeable: "CONFLICTING",
       },
@@ -74,7 +73,7 @@ it("tells at once what already needs action when the watch starts", () => {
     { kind: "failed", names: ["test"], total: 2 },
     {
       kind: "review",
-      who: "Maria Lind",
+      who: "mlind",
       state: "CHANGES_REQUESTED",
       comments: 2,
     },
@@ -122,35 +121,35 @@ it("tells each review once, and never the signed-in user's own", () => {
     {},
     {
       reviews: [
-        review("maria", "COMMENTED", NOW, 1),
+        review("mlind", "COMMENTED", NOW, 1),
         review("ada", "APPROVED"),
       ],
     },
     {
       reviews: [
-        review("maria", "COMMENTED", NOW, 1),
+        review("mlind", "COMMENTED", NOW, 1),
         review("ada", "APPROVED"),
       ],
     },
     {
-      reviews: [review("maria", "APPROVED", later), review("ada", "APPROVED")],
+      reviews: [review("mlind", "APPROVED", later), review("ada", "APPROVED")],
     },
   ]);
   expect(reads).toEqual([
-    [{ kind: "review", who: "Maria Lind", state: "COMMENTED", comments: 1 }],
+    [{ kind: "review", who: "mlind", state: "COMMENTED", comments: 1 }],
     [],
-    [{ kind: "review", who: "Maria Lind", state: "APPROVED", comments: 0 }],
+    [{ kind: "review", who: "mlind", state: "APPROVED", comments: 0 }],
   ]);
 });
 
 it("tells new comments by others, with the bots' counted apart, and never the user's own", () => {
   const { reads } = watched([
-    { comments: [comment("maria", NOW)] },
+    { comments: [comment("mlind", NOW)] },
     {
       comments: [
-        comment("maria", NOW),
+        comment("mlind", NOW),
         comment("ada", NOW + 1),
-        comment("maria", NOW + 2),
+        comment("mlind", NOW + 2),
         comment("ci", NOW + 3, true),
         comment("ci", NOW + 4, true),
       ],
@@ -158,7 +157,7 @@ it("tells new comments by others, with the bots' counted apart, and never the us
     { comments: [comment("ada", NOW + 5)] },
   ]);
   expect(reads).toEqual([
-    [{ kind: "comments", count: 3, people: ["Maria Lind"], bots: 2 }],
+    [{ kind: "comments", count: 3, people: ["mlind"], bots: 2 }],
     [],
   ]);
 });
@@ -194,14 +193,14 @@ it("tells a conflict found after an unknown start", () => {
 
 it("counts a bot's review with the bots' comments, not by name", () => {
   const { reads } = watched([
-    { comments: [comment("maria", NOW)] },
+    { comments: [comment("mlind", NOW)] },
     {
       reviews: [review("copilot", "COMMENTED", NOW + 1, 9, true)],
-      comments: [comment("maria", NOW), comment("maria", NOW + 2)],
+      comments: [comment("mlind", NOW), comment("mlind", NOW + 2)],
     },
   ]);
   expect(reads).toEqual([
-    [{ kind: "comments", count: 2, people: ["Maria Lind"], bots: 1 }],
+    [{ kind: "comments", count: 2, people: ["mlind"], bots: 1 }],
   ]);
   expect(
     noticeOf(
@@ -209,20 +208,20 @@ it("counts a bot's review with the bots' comments, not by name", () => {
       reads[0] ?? [],
       null,
     ).split("\n")[0],
-  ).toBe("#42 in orbit/api: 2 new comments, from Maria Lind and a bot.");
+  ).toBe("#42 in orbit/api: 2 new comments, from mlind and a bot.");
 });
 
 it("counts the comments past the newest read when more came than are read", () => {
   const many = Array.from({ length: 20 }, (_, at) =>
-    comment("maria", NOW + 10 + at),
+    comment("mlind", NOW + 10 + at),
   );
   const { reads } = watched([
-    { comments: [comment("maria", NOW)], commentCount: 5 },
+    { comments: [comment("mlind", NOW)], commentCount: 5 },
     { comments: many, commentCount: 35 },
     { comments: many, commentCount: 35 },
   ]);
   expect(reads).toEqual([
-    [{ kind: "comments", count: 30, people: ["Maria Lind"], bots: 0 }],
+    [{ kind: "comments", count: 30, people: ["mlind"], bots: 0 }],
     [],
   ]);
 });
@@ -239,7 +238,7 @@ it("tells the merge or the close alone, by whom, and it ends the watch", () => {
     {
       state: "MERGED",
       checks: [pass("test")],
-      mergedBy: { login: "ada", who: "Ada" },
+      mergedBy: { login: "ada" },
     },
   ]).reads[0] as Event[];
   expect(merged).toEqual([{ kind: "merged", base: "main", by: "you" }]);
@@ -247,9 +246,9 @@ it("tells the merge or the close alone, by whom, and it ends the watch", () => {
 
   const closed = watched([
     {},
-    { state: "CLOSED", closedBy: { login: "maria", who: "Maria Lind" } },
+    { state: "CLOSED", closedBy: { login: "mlind" } },
   ]).reads[0] as Event[];
-  expect(closed).toEqual([{ kind: "closed", by: "Maria Lind" }]);
+  expect(closed).toEqual([{ kind: "closed", by: "mlind" }]);
   expect(ends(closed)).toBe("closed");
   expect(ends([{ kind: "passed", total: 1 }])).toBeNull();
 });
@@ -263,8 +262,8 @@ it("never puts a title, a review or a comment in a notice", () => {
       title: sly,
       head: sly,
       checks: [fail("test")],
-      reviews: [review("maria", "CHANGES_REQUESTED", NOW, 3)],
-      comments: [comment("maria", NOW + 1)],
+      reviews: [review("mlind", "CHANGES_REQUESTED", NOW, 3)],
+      comments: [comment("mlind", NOW + 1)],
     }),
     "ada",
   );

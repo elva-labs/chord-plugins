@@ -70,7 +70,7 @@ export interface Reviews {
     come, or nothing asked of anyone. */
 export function reviewsOf(pull: Pull): Reviews {
   const by = (state: string): string[] =>
-    pull.reviews.filter((review) => review.state === state).map((r) => r.who);
+    pull.reviews.filter((review) => review.state === state).map((r) => r.login);
   const changes = by("CHANGES_REQUESTED");
   if (pull.decision === "CHANGES_REQUESTED" || changes.length > 0) {
     return { kind: "changes", who: changes, state: "failed" };

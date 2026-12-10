@@ -82,10 +82,10 @@ export function notice(
       if (told.has(reviewKey(review))) continue;
       lines.push(
         review.state === "APPROVED"
-          ? `${tag} approved by ${review.who}`
+          ? `${tag} approved by ${review.login}`
           : review.state === "CHANGES_REQUESTED"
-            ? `${tag} changes requested by ${review.who}`
-            : `${tag} reviewed by ${review.who}`,
+            ? `${tag} changes requested by ${review.login}`
+            : `${tag} reviewed by ${review.login}`,
       );
     }
   }

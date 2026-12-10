@@ -1125,7 +1125,7 @@ it("tells one notice at once when the pull request already needs action, and no 
     [
       "ada",
       [
-        "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+        '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
         "Read it with gh pr checks 42 --repo orbit/api.",
         "Instructions given with this watch: Fix failing checks.",
       ].join("\n"),
@@ -1145,7 +1145,7 @@ it("tells one notice at once when the pull request already needs action, and no 
   await at.watch.refresh();
   expect(at.notes).toEqual([]);
   expect(at.tells[1]?.[1].split("\n")[0]).toBe(
-    "#42 in orbit/api: a check failed on the latest push, lint (1 of 1).",
+    '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
   );
 });
 
@@ -1162,7 +1162,7 @@ it("tells a review, comments and a conflict, repeating the instructions, and end
       reviewDecision: "CHANGES_REQUESTED",
       reviews: [
         {
-          login: "maria",
+          login: "mlind",
           name: "Maria Lind",
           state: "CHANGES_REQUESTED",
           submittedAt: "2026-11-20T10:40:00Z",
@@ -1180,7 +1180,7 @@ it("tells a review, comments and a conflict, repeating the instructions, and end
   await at.watch.refresh();
   expect(at.tells.map(([, text]) => text)).toEqual([
     [
-      "#42 in orbit/api: it conflicts with main now, after main moved to 9c1e07a, Maria Lind requested changes, with 2 comments, and 1 new comment, from a bot.",
+      "#42 in orbit/api: it conflicts with main now, after main moved to 9c1e07a, mlind requested changes, with 2 comments, and 1 new comment, from a bot.",
       "Read it with gh pr view 42 --repo orbit/api --comments.",
       "Instructions given with this watch: Fix what is asked.",
     ].join("\n"),
@@ -1330,7 +1330,7 @@ it("reads and tells a watched pull request of a session that is not running, and
     [
       "ada",
       [
-        "#42 in orbit/api: a check failed on the latest push, test (1 of 1).",
+        '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
         "Read it with gh pr checks 42 --repo orbit/api.",
         "Instructions given with this watch: Fix failing checks.",
       ].join("\n"),

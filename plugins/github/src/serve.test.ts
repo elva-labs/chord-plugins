@@ -579,7 +579,7 @@ it("watches a pull request for the agent's session through its tool, tells the s
     id: told.line.id,
     session: "s1",
     text: [
-      "#42 in orbit/api: a check failed on the latest push, lint (1 of 1).",
+      '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
       "Read it with gh pr checks 42 --repo orbit/api.",
       "Instructions given with this watch: Fix failing checks.",
     ].join("\n"),
@@ -594,7 +594,7 @@ it("watches a pull request for the agent's session through its tool, tells the s
   expect(row.line).toEqual({
     type: "notify",
     project: PROJECT,
-    text: "#42 in orbit/api: a check failed on the latest push, lint (1 of 1).",
+    text: '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
     session: "s1",
   });
 

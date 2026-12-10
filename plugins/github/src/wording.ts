@@ -3,13 +3,14 @@
  * the gh command that reads the rest, and the instructions kept with the
  * watch. Plain text, naming the pull request by number and repository
  * only: no title, no review's or comment's text and no branch someone
- * else named reaches the agent from here, and people and checks are named
- * in a few cleaned words. What was written on GitHub the agent reads
- * itself, with gh.
+ * else named reaches the agent from here. People are named by login,
+ * and failed checks in quotes, on one line of safe characters. What was
+ * written on GitHub the agent reads itself, with gh.
  */
 
 import type { PullRef } from "./address.js";
 import { ORDER, type Event } from "./events.js";
+import { UNREAD } from "./pulls.js";
 
 /** How long a person's or a check's name may be in a notice. */
 const NAME_MAX = 60;
@@ -46,9 +47,22 @@ export function listed(items: string[]): string {
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
+/** The characters a check's name keeps in a notice. Any other run of
+    characters, quotes among them, is one space. */
+const CHECK_UNSAFE = /[^\p{L}\p{N} ._\-/:()[\]#+@&]+/gu;
+
+/** A check's name as a notice says it: one short line of safe characters,
+    in double quotes, so it reads as a name and not as words to the agent.
+    The stand-in for checks past those read is this plugin's own words. */
+export function checkName(name: string): string {
+  if (name === UNREAD) return UNREAD.toLowerCase();
+  const safe = cleaned(cleaned(name).replace(CHECK_UNSAFE, " "));
+  return `"${safe === "" ? "unnamed" : safe}"`;
+}
+
 /** Failed checks by name, at most three, then how many more. */
 function checkNames(names: string[]): string {
-  const shown = names.slice(0, NAMES).map(cleaned);
+  const shown = names.slice(0, NAMES).map(checkName);
   const more = names.length - shown.length;
   return listed(more > 0 ? [...shown, `${more} more`] : shown);
 }

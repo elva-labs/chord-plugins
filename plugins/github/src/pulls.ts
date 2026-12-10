@@ -21,8 +21,6 @@ export interface Check {
 /** A reviewer's latest review. */
 export interface Review {
   login: string;
-  /** The reviewer's name, or their login when they gave none. */
-  who: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | string;
   /** When it was submitted, in milliseconds since the epoch. */
   at: number;
@@ -32,10 +30,10 @@ export interface Review {
   bot: boolean;
 }
 
-/** Someone on GitHub: their login, and their name or else the login. */
+/** Someone on GitHub, by login. Their profile's name is free text, so it
+    is never read. */
 export interface Person {
   login: string;
-  who: string;
 }
 
 /** A comment in the pull request's conversation. */
@@ -143,23 +141,23 @@ export const PULL = `fragment pull on PullRequest {
   headRepository { name owner { login } }
   reviewRequests(first: 20) { nodes { requestedReviewer {
     __typename
-    ... on User { login name }
+    ... on User { login }
     ... on Team { name }
     ... on Bot { login }
     ... on Mannequin { login }
   } } }
   latestReviews(first: 30) { nodes {
     state submittedAt
-    author { __typename login ... on User { name } }
+    author { __typename login }
     comments { totalCount }
   } }
   comments(last: ${COMMENTS}) { totalCount nodes {
     createdAt
-    author { __typename login ... on User { name } }
+    author { __typename login }
   } }
-  mergedBy { login ... on User { name } }
+  mergedBy { login }
   timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes {
-    ... on ClosedEvent { actor { login ... on User { name } } }
+    ... on ClosedEvent { actor { login } }
   } }
   ${HEAD_CHECKS}
 }`;
@@ -362,7 +360,7 @@ export function personOf(author: unknown): Person | null {
   if (!isObject(author)) return null;
   const login = text(author.login);
   if (login === "") return null;
-  return { login, who: text(author.name) || login };
+  return { login };
 }
 
 /** The conversation's comments read, oldest first. A comment whose
@@ -473,7 +471,6 @@ export function reviewsOf(latest: unknown): Review[] {
     if (login === "") continue;
     reviews.push({
       login,
-      who: text(node.author.name) || login,
       state: text(node.state),
       at: Date.parse(text(node.submittedAt)) || 0,
       comments: Number(path(node, ["comments", "totalCount"])) || 0,
@@ -490,7 +487,7 @@ function askedOf(requests: unknown): string[] {
   for (const node of nodes) {
     const reviewer = path(node, ["requestedReviewer"]);
     if (!isObject(reviewer)) continue;
-    const name = text(reviewer.name) || text(reviewer.login);
+    const name = text(reviewer.login) || text(reviewer.name);
     if (name !== "") asked.push(name);
   }
   return asked;
