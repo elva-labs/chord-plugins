@@ -86,7 +86,6 @@ export async function readMine(
       ...pull,
       title: plain(pull.title, TITLE_MAX) || `#${pull.number}`,
       url: urlOf(pull),
-      reviews: pull.reviews.map((one) => ({ ...one, who: named(one.who) })),
       asked: pull.asked.map(named).filter(Boolean),
     });
   }

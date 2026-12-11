@@ -14,7 +14,13 @@ function review(
   state: string,
   at = NOW,
 ): Pull["reviews"][number] {
-  return { login, who: login === "grace" ? "Grace Hopper" : login, state, at };
+  return {
+    login,
+    state,
+    at,
+    comments: 0,
+    bot: false,
+  };
 }
 
 /** Feeds a pull request's states in turn, and answers with every line told. */
@@ -113,9 +119,9 @@ it("tells each review given, once, and never the user's own", () => {
     ]),
   ).toEqual([
     [],
-    ["#42 changes requested by Grace Hopper"],
+    ["#42 changes requested by grace"],
     ["#42 reviewed by linus"],
-    ["#42 approved by Grace Hopper"],
+    ["#42 approved by grace"],
   ]);
 });
 
@@ -148,8 +154,5 @@ it("tells several changes at once in the order they matter", () => {
         reviews: [review("grace", "CHANGES_REQUESTED")],
       },
     ]),
-  ).toEqual([
-    [],
-    ["#42 check failed: lint", "#42 changes requested by Grace Hopper"],
-  ]);
+  ).toEqual([[], ["#42 check failed: lint", "#42 changes requested by grace"]]);
 });

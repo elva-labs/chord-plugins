@@ -16,6 +16,7 @@ import {
   ok,
   REPO,
   session,
+  settle,
   type Answer,
   type Call,
   type Node,
@@ -24,9 +25,18 @@ import {
 import { Missing, type Run } from "./gh.js";
 import type { Session } from "./mapping.js";
 import { BASE_MS } from "./schedule.js";
-import type { Tally } from "./standing.js";
+import type { Eye, Tally } from "./standing.js";
 import { Store } from "./store.js";
-import { HOST_TRIES, HOSTS_MS, SETTLE_MS, Watch } from "./watch.js";
+import {
+  HOST_TRIES,
+  HOSTS_MS,
+  PUSHED_FOR_MS,
+  PUSHED_MS,
+  SETTLE_MS,
+  Watch,
+  WATCHED_MS,
+} from "./watch.js";
+import { END_MS, GAP_MS, Watches } from "./watches.js";
 
 const PROJECT = "/srv/orbit";
 const TREE = "/srv/orbit/.worktrees/retry-upload";
@@ -93,8 +103,11 @@ class Hub {
 }
 
 const made: string[] = [];
+const kept: Watches[] = [];
 
-afterEach(() => {
+afterEach(async () => {
+  // A write on its way finishes before its folder goes.
+  await Promise.all(kept.splice(0).map((one) => one.save()));
   for (const dir of made.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
@@ -112,9 +125,12 @@ function watching(
   const clock = new FakeClock();
   const gh = fakeGh(hub.script);
   const folds: string[] = [];
-  const marks: [string, Tally | null][] = [];
+  const marks: [string, Tally | Eye | null][] = [];
   const notes: [string, string][] = [];
+  const tells: [string, string][] = [];
   const looked: string[] = [];
+  const watches = new Watches(clock, join(dir, "watches.json"));
+  kept.push(watches);
   const watch = new Watch({
     gh,
     remotes: async (cwd) => {
@@ -123,10 +139,15 @@ function watching(
     },
     store,
     clock,
+    watches,
     out: {
       fold: (_project, id) => folds.push(id),
       mark: (_project, id, tally) => marks.push([id, tally]),
       notify: (_project, id, text) => notes.push([id, text]),
+      tell: (id, text) => {
+        tells.push([id, text]);
+        return `t${tells.length}`;
+      },
     },
   });
   const reads = () => gh.calls.filter((call) => call.args[0] === "api");
@@ -141,9 +162,11 @@ function watching(
     folds,
     marks,
     notes,
+    tells,
     looked,
     reads,
     detail,
+    dir,
   };
 }
 
@@ -917,4 +940,402 @@ it("reads the hosts once for the check and the first read after it", async () =>
   await tell(at, session({ id: "ada" }));
 
   expect(at.gh.calls.filter((call) => call.args[0] === "auth")).toHaveLength(1);
+});
+
+/** A watch with "ada"'s pull request #42 read and shown, ready to tell. */
+async function madeBy(hub: Hub) {
+  const at = watching(hub);
+  await tell(at, session({ id: "ada" }));
+  await at.watch.heard(created("ada"));
+  at.watch.ready();
+  return at;
+}
+
+it("watches the session's only open pull request for the agent, and tells nothing when nothing needs action", async () => {
+  const at = await madeBy(
+    new Hub([{ number: 42, checks: [{ name: "test" }] }]),
+  );
+
+  const ref = await at.watch.watchPull(
+    "ada",
+    PROJECT,
+    undefined,
+    "Merge once green.",
+    "agent",
+  );
+  expect(ref).toMatchObject({ owner: "orbit", name: "api", number: 42 });
+  await settle();
+  expect(at.tells).toEqual([]);
+  const [line] = at.watch.viewOf("ada").lines;
+  expect(line?.watch).toEqual({
+    since: at.clock.now(),
+    by: "agent",
+    instructions: "Merge once green.",
+  });
+  expect(at.marks.at(-1)).toEqual([
+    "ada",
+    {
+      icon: "watch",
+      word: "ready to merge",
+      state: "ok",
+      label: "Watching #42: ready to merge",
+    },
+  ]);
+});
+
+it("finds the pull request the agent names by number, owner/repo#number or address, and says which it could mean", async () => {
+  const at = await madeBy(
+    new Hub([
+      { number: 42 },
+      { number: 45 },
+      { number: 3, repo: { host: "github.com", owner: "orbit", name: "web" } },
+      {
+        number: 9,
+        repo: { host: "ghe.corp.example", owner: "platform", name: "infra" },
+      },
+    ]),
+  );
+  await at.watch.heard(created("ada", "https://github.com/orbit/api/pull/45"));
+
+  await expect(
+    at.watch.watchPull("ada", PROJECT, undefined, null, "agent"),
+  ).rejects.toThrow(
+    "This session has 2 open pull requests, #42 in orbit/api and #45 in orbit/api. Name one with pr.",
+  );
+  await expect(
+    at.watch.watchPull("ada", PROJECT, 7, null, "agent"),
+  ).rejects.toThrow(
+    "This session has no #7. Name it as owner/repo#7 or by its address.",
+  );
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "the green one", null, "agent"),
+  ).rejects.toThrow(/names no pull request/);
+  expect(
+    (await at.watch.watchPull("ada", PROJECT, "#45", null, "agent")).number,
+  ).toBe(45);
+  expect(
+    await at.watch.watchPull("ada", PROJECT, "orbit/web#3", null, "agent"),
+  ).toEqual({ host: "github.com", owner: "orbit", name: "web", number: 3 });
+  expect(
+    await at.watch.watchPull(
+      "ada",
+      PROJECT,
+      "https://ghe.corp.example/platform/infra/pull/9",
+      null,
+      "agent",
+    ),
+  ).toEqual({
+    host: "ghe.corp.example",
+    owner: "platform",
+    name: "infra",
+    number: 9,
+  });
+  await expect(
+    at.watch.watchPull("eve", PROJECT, undefined, null, "agent"),
+  ).rejects.toThrow(/no open pull request/);
+});
+
+it("refuses to watch a pull request already merged", async () => {
+  const at = await madeBy(new Hub([{ number: 42, state: "MERGED" }]));
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "orbit/api#42", null, "user"),
+  ).rejects.toThrow(
+    "#42 in orbit/api is merged, so there is nothing to watch.",
+  );
+});
+
+it("reads a pull request it has not read before watching it, and refuses with what gh said when it is not there", async () => {
+  const hub = new Hub([{ number: 42 }]);
+  const at = await madeBy(hub);
+  const before = at.gh.calls.length;
+  hub.other = (call) => {
+    if (call.args[0] !== "api") return undefined;
+    const fields = fieldsOf(call.args);
+    if (fields.get("name") === "gone") {
+      return ok(
+        JSON.stringify({
+          data: { repository: null },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository"],
+              message:
+                "Could not resolve to a Repository with the name 'orbit/gone'.",
+            },
+          ],
+        }),
+      );
+    }
+    if (numbersOf(call.args).includes(404)) {
+      return ok(
+        JSON.stringify({
+          data: {
+            viewer: { login: "ada" },
+            rateLimit: { remaining: 4800, resetAt: "2026-11-20T11:00:00Z" },
+            repository: { n0: null },
+          },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository", "n0"],
+              message:
+                "Could not resolve to a PullRequest with the number of 404.",
+            },
+          ],
+        }),
+      );
+    }
+    return undefined;
+  };
+
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "orbit/api#404", null, "agent"),
+  ).rejects.toThrow(
+    "Could not watch #404 in orbit/api: gh said Could not resolve to a PullRequest with the number of 404. Nothing is watched.",
+  );
+  await expect(
+    at.watch.watchPull("ada", PROJECT, "orbit/gone#1", null, "agent"),
+  ).rejects.toThrow(
+    "Could not watch #1 in orbit/gone: gh said Could not resolve to a Repository with the name 'orbit/gone'. Nothing is watched.",
+  );
+  expect(at.gh.calls.length - before).toBe(2);
+  expect(at.watch.watchOf("ada", "github.com/orbit/api#404")).toBe(false);
+  expect(at.watch.watchOf("ada", "github.com/orbit/gone#1")).toBe(false);
+
+  // One already read is not read again before the watch starts.
+  const read = at.gh.calls.length;
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  expect(
+    at.gh.calls.slice(read).filter((call) => call.args[0] === "api"),
+  ).toHaveLength(0);
+});
+
+it("tells one notice at once when the pull request already needs action, and no row line for it", async () => {
+  const hub = new Hub([
+    {
+      number: 42,
+      checks: [{ name: "test", conclusion: "FAILURE" }],
+      rollup: "FAILURE",
+    },
+  ]);
+  const at = await madeBy(hub);
+  await at.watch.watchPull("ada", PROJECT, 42, "Fix failing checks.", "user");
+  await settle();
+  expect(at.tells).toEqual([
+    [
+      "ada",
+      [
+        '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
+        "Read it with gh pr checks 42 --repo orbit/api.",
+        "Instructions given with this watch: Fix failing checks.",
+      ].join("\n"),
+    ],
+  ]);
+  at.watch.outcome("t1", "ada", "delivered");
+
+  hub.pulls = [
+    {
+      number: 42,
+      headRefOid: "d4e5f6",
+      checks: [{ name: "lint", conclusion: "FAILURE" }],
+      rollup: "FAILURE",
+    },
+  ];
+  await at.clock.move(GAP_MS);
+  await at.watch.refresh();
+  expect(at.notes).toEqual([]);
+  expect(at.tells[1]?.[1].split("\n")[0]).toBe(
+    '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
+  );
+});
+
+it("tells a review, comments and a conflict, repeating the instructions, and ends on the merge with the tick", async () => {
+  const hub = new Hub([{ number: 42, checks: [{ name: "test" }] }]);
+  const at = await madeBy(hub);
+  await at.watch.watchPull("ada", PROJECT, 42, "Fix what is asked.", "user");
+  await settle();
+
+  hub.pulls = [
+    {
+      number: 42,
+      checks: [{ name: "test" }],
+      reviewDecision: "CHANGES_REQUESTED",
+      reviews: [
+        {
+          login: "mlind",
+          name: "Maria Lind",
+          state: "CHANGES_REQUESTED",
+          submittedAt: "2026-11-20T10:40:00Z",
+          comments: 2,
+        },
+      ],
+      comments: [
+        { login: "ci", bot: true, createdAt: "2026-11-20T10:41:00Z" },
+        { login: "ada", createdAt: "2026-11-20T10:42:00Z" },
+      ],
+      mergeable: "CONFLICTING",
+      baseRefOid: "9c1e07a5ff",
+    },
+  ];
+  await at.watch.refresh();
+  expect(at.tells.map(([, text]) => text)).toEqual([
+    [
+      "#42 in orbit/api: it conflicts with main now, after main moved to 9c1e07a, mlind requested changes, with 2 comments, and 1 new comment, from a bot.",
+      "Read it with gh pr view 42 --repo orbit/api --comments.",
+      "Instructions given with this watch: Fix what is asked.",
+    ].join("\n"),
+  ]);
+  expect(at.marks.at(-1)?.[1]).toMatchObject({
+    icon: "watch",
+    word: "changes asked",
+    state: "failed",
+  });
+  at.watch.outcome("t1", "ada", "delivered");
+
+  hub.pulls = [
+    {
+      number: 42,
+      state: "MERGED",
+      mergedAt: "2026-11-20T10:45:00Z",
+      mergedBy: { login: "ada" },
+    },
+  ];
+  await at.clock.move(GAP_MS);
+  await at.watch.refresh();
+  expect(at.tells.at(-1)?.[1]).toBe(
+    "#42 in orbit/api was merged into main by you. The watch on it has ended.",
+  );
+  at.watch.outcome("t2", "ada", "delivered");
+  expect(at.marks.at(-1)).toEqual([
+    "ada",
+    {
+      icon: "merged",
+      word: "merged",
+      state: "ok",
+      label: "#42 merged into main",
+    },
+  ]);
+  expect(at.watch.viewOf("ada").lines[0]?.watch).toBeNull();
+  expect(at.notes).toEqual([]);
+
+  await at.clock.move(END_MS);
+  expect(at.marks.at(-1)).toEqual(["ada", null]);
+});
+
+it("stops a watch the user stops on the row, or the agent with stop", async () => {
+  const hub = new Hub([{ number: 42 }]);
+  const at = await madeBy(hub);
+  await at.watch.watchPull("ada", PROJECT, 42, null, "user");
+  expect(at.watch.watchOf("ada", KEY)).toBe(true);
+  at.watch.unwatch("ada", KEY);
+  expect(at.watch.watchOf("ada", KEY)).toBe(false);
+  expect(() => at.watch.unwatch("ada", KEY)).toThrow(/not watched/);
+  expect(at.marks.at(-1)?.[1]).toMatchObject({ count: 1 });
+
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  expect(at.watch.unwatchPull("ada", undefined).number).toBe(42);
+  expect(() => at.watch.unwatchPull("ada", undefined)).toThrow(
+    "This session watches no pull request.",
+  );
+
+  hub.pulls = [
+    {
+      number: 42,
+      checks: [{ name: "test", conclusion: "FAILURE" }],
+      rollup: "FAILURE",
+    },
+  ];
+  await at.watch.refresh();
+  expect(at.tells).toEqual([]);
+});
+
+it("reads a watched pull request every minute without backing off, and every 30 seconds for a while after a push", async () => {
+  const hub = new Hub([
+    {
+      number: 42,
+      checks: [{ name: "test", status: "IN_PROGRESS", conclusion: null }],
+    },
+  ]);
+  const at = await madeBy(hub);
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await settle();
+  for (let n = 0; n < 6; n++) {
+    expect(at.clock.next).toBe(at.clock.now() + WATCHED_MS);
+    await at.clock.move(WATCHED_MS);
+  }
+
+  hub.pulls = [
+    {
+      number: 42,
+      headRefOid: "d4e5f6",
+      checks: [{ name: "test", status: "IN_PROGRESS", conclusion: null }],
+    },
+  ];
+  await at.clock.move(WATCHED_MS);
+  const pushed = at.clock.now();
+  while (at.clock.now() - pushed < PUSHED_FOR_MS) {
+    expect(at.clock.next).toBe(at.clock.now() + PUSHED_MS);
+    await at.clock.move(PUSHED_MS);
+  }
+  expect(at.clock.next).toBe(at.clock.now() + WATCHED_MS);
+});
+
+it("reads and tells a watched pull request of a session that is not running, and tells it what came while the plugin was away", async () => {
+  const hub = new Hub([{ number: 42, checks: [{ name: "test" }] }]);
+  const first = await madeBy(hub);
+  await first.watch.watchPull(
+    "ada",
+    PROJECT,
+    42,
+    "Fix failing checks.",
+    "user",
+  );
+  await settle();
+  first.watch.ended("ada");
+  first.watch.stop();
+  await kept.at(-1)?.save();
+
+  hub.pulls = [
+    {
+      number: 42,
+      headRefOid: "d4e5f6",
+      checks: [{ name: "test", conclusion: "FAILURE" }],
+      rollup: "FAILURE",
+    },
+  ];
+  const clock = new FakeClock();
+  const tells: [string, string][] = [];
+  const watches = new Watches(clock, join(first.dir, "watches.json"));
+  kept.push(watches);
+  const watch = new Watch({
+    gh: fakeGh(hub.script),
+    remotes: async () => "",
+    store: new Store(first.path),
+    clock,
+    watches,
+    out: {
+      fold: () => {},
+      mark: () => {},
+      notify: () => {},
+      tell: (id, text) => {
+        tells.push([id, text]);
+        return "t1";
+      },
+    },
+  });
+  await watch.start();
+  await clock.move(SETTLE_MS);
+  watch.ready();
+  expect(tells).toEqual([
+    [
+      "ada",
+      [
+        '#42 in orbit/api: a check failed on the latest push, "test" (1 of 1).',
+        "Read it with gh pr checks 42 --repo orbit/api.",
+        "Instructions given with this watch: Fix failing checks.",
+      ].join("\n"),
+    ],
+  ]);
+  expect(clock.next).toBe(clock.now() + WATCHED_MS);
+  watch.stop();
 });

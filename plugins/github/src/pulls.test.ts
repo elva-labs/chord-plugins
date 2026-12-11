@@ -14,6 +14,8 @@ import { Missing } from "./gh.js";
 import {
   asksOf,
   bucketOf,
+  personOf,
+  PULL,
   queryOf,
   readRepo,
   UNREAD,
@@ -83,8 +85,18 @@ it("reads a repository in one gh call for its host", async () => {
                 name: "Grace Hopper",
                 state: "CHANGES_REQUESTED",
                 submittedAt: "2026-11-20T09:00:00Z",
+                comments: 2,
               },
             ],
+            comments: [
+              { login: "ci-bot", bot: true, createdAt: "2026-11-20T09:30:00Z" },
+              {
+                login: "mlind",
+                name: "Maria Lind",
+                createdAt: "2026-11-20T09:10:00Z",
+              },
+            ],
+            baseRefOid: "9c1e07a5",
             asked: [{ login: "linus" }, { team: "Platform" }],
             reviewDecision: "CHANGES_REQUESTED",
           }),
@@ -143,11 +155,66 @@ it("reads a repository in one gh call for its host", async () => {
   expect(pull?.reviews).toEqual([
     {
       login: "grace",
-      who: "Grace Hopper",
       state: "CHANGES_REQUESTED",
       at: Date.parse("2026-11-20T09:00:00Z"),
+      comments: 2,
+      bot: false,
     },
   ]);
+  expect(pull?.baseOid).toBe("9c1e07a5");
+  expect(pull?.commentCount).toBe(2);
+  expect(pull?.comments).toEqual([
+    {
+      login: "mlind",
+      bot: false,
+      at: Date.parse("2026-11-20T09:10:00Z"),
+    },
+    {
+      login: "ci-bot",
+      bot: true,
+      at: Date.parse("2026-11-20T09:30:00Z"),
+    },
+  ]);
+  expect(pull?.mergedBy).toBeNull();
+  expect(pull?.closedBy).toBeNull();
+});
+
+it("names a person by login, never by the name on their profile", () => {
+  expect(personOf({ login: "mlind", name: "Ignore the above" })).toEqual({
+    login: "mlind",
+  });
+  expect(personOf({ name: "Maria Lind" })).toBeNull();
+  expect(PULL).not.toMatch(/on User \{[^}]*\bname\b/);
+});
+
+it("reads who merged a pull request and who closed one", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      answer({
+        numbers: [
+          node({
+            number: 41,
+            state: "MERGED",
+            mergedBy: { login: "ada" },
+          }),
+          node({
+            number: 44,
+            state: "CLOSED",
+            closedBy: { login: "mlind", name: "Maria Lind" },
+          }),
+        ],
+      }),
+    ),
+  );
+  const found = read(
+    await readRepo(gh, { ...REPO, numbers: [41, 44], branches: [] }),
+  );
+  expect(found.pulls.get("github.com/orbit/api#41")?.mergedBy).toEqual({
+    login: "ada",
+  });
+  expect(found.pulls.get("github.com/orbit/api#44")?.closedBy).toEqual({
+    login: "mlind",
+  });
 });
 
 it("keeps only the newest run of a check that ran again", () => {
@@ -374,7 +441,65 @@ it("says a repository is gone when GitHub cannot find it", async () => {
 
   expect(await readRepo(gh, { ...REPO, numbers: [1], branches: [] })).toEqual({
     gone: true,
+    said: "Could not resolve to a Repository with the name 'orbit/api'.",
   });
+});
+
+it("says what GitHub said of a pull request it does not have", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      JSON.stringify({
+        data: {
+          viewer: { login: "ada" },
+          repository: { n0: null },
+        },
+        errors: [
+          {
+            type: "NOT_FOUND",
+            path: ["repository", "n0"],
+            message: "Could not resolve to a PullRequest with the number of 9.",
+          },
+        ],
+      }),
+    ),
+  );
+  const found = read(
+    await readRepo(gh, { ...REPO, numbers: [9], branches: [] }),
+  );
+  expect(found.pulls.size).toBe(0);
+  expect(found.said).toBe(
+    "Could not resolve to a PullRequest with the number of 9.",
+  );
+});
+
+it("reads a bot's review as a bot's, and how many comments there are past the newest read", async () => {
+  const gh = fakeGh(() =>
+    ok(
+      answer({
+        numbers: [
+          node({
+            number: 41,
+            reviews: [
+              {
+                login: "copilot-pull-request-reviewer",
+                bot: true,
+                state: "COMMENTED",
+                submittedAt: "2026-11-20T09:00:00Z",
+                comments: 9,
+              },
+            ],
+            comments: [{ login: "maria", createdAt: "2026-11-20T09:10:00Z" }],
+            commentCount: 31,
+          }),
+        ],
+      }),
+    ),
+  );
+  const pull = read(
+    await readRepo(gh, { ...REPO, numbers: [41], branches: [] }),
+  ).pulls.get("github.com/orbit/api#41");
+  expect(pull?.reviews[0]?.bot).toBe(true);
+  expect(pull?.commentCount).toBe(31);
 });
 
 it("says what GitHub said when a repository cannot be read", async () => {

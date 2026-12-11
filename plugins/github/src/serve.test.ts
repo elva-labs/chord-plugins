@@ -493,3 +493,203 @@ it("says on the project's own fold that gh is signed out, and again when checked
   app.send({ type: "stop" });
   await done;
 });
+
+it("watches a pull request for the agent's session through its tool, tells the session over the app's streams, and stops", async () => {
+  await answers([{ name: "lint" }]);
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  const hello = await app.find(() => true);
+  expect(hello.line.tools.map((tool: { name: string }) => tool.name)).toEqual([
+    "watch",
+  ]);
+  app.send({ type: "hello", app: "test", projects: [] });
+  app.send({
+    type: "session",
+    event: "started",
+    id: "s1",
+    project: PROJECT,
+    cwd: dir,
+    worktree: false,
+  });
+  app.send({
+    type: "command",
+    project: PROJECT,
+    session: "s1",
+    cwd: dir,
+    command: "gh pr create --fill",
+    ok: true,
+    output: `${URL}\n`,
+    truncated: false,
+    withheld: false,
+  });
+  await app.find((line) => line.type === "mark");
+
+  const tool = (
+    id: string,
+    args: Record<string, unknown>,
+    session: string | null = "s1",
+  ) =>
+    app.send({
+      type: "tool",
+      id,
+      name: "watch",
+      arguments: args,
+      project: PROJECT,
+      session,
+    });
+
+  tool("c0", {}, null);
+  expect((await app.find((line) => line.id === "c0")).line.error).toMatch(
+    /names no session/,
+  );
+
+  tool("c9", {
+    pr: { host: "github.com", owner: "orbit", name: "api", number: 42 },
+  });
+  expect((await app.find((line) => line.id === "c9")).line.error).toBe(
+    "pr is the pull request's number, owner/repo#number or address.",
+  );
+
+  tool("c1", { instructions: "Fix failing checks." });
+  expect((await app.find((line) => line.id === "c1")).line).toEqual({
+    type: "result",
+    id: "c1",
+    content:
+      "Watching #42 in orbit/api. This conversation is told when checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed. The instructions are repeated with each notice. It ends when #42 is merged or closed.",
+  });
+  const eye = await app.find(
+    (line) => line.type === "mark" && line.icon === "watch",
+  );
+  expect(eye.line).toMatchObject({ session: "s1", word: "ready to merge" });
+
+  await answers([{ name: "lint", conclusion: "FAILURE" }]);
+  app.send({
+    type: "action",
+    id: "a1",
+    section: "pulls",
+    action: "refresh",
+    row: null,
+    input: {},
+    project: PROJECT,
+    session: "s1",
+  });
+  const told = await app.find((line) => line.type === "tell");
+  expect(told.line).toEqual({
+    type: "tell",
+    id: told.line.id,
+    session: "s1",
+    text: [
+      '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
+      "Read it with gh pr checks 42 --repo orbit/api.",
+      "Instructions given with this watch: Fix failing checks.",
+    ].join("\n"),
+  });
+  app.send({
+    type: "told",
+    id: told.line.id,
+    session: "s1",
+    outcome: "refused",
+  });
+  const row = await app.find((line) => line.type === "notify", told.at);
+  expect(row.line).toEqual({
+    type: "notify",
+    project: PROJECT,
+    text: '#42 in orbit/api: a check failed on the latest push, "lint" (1 of 1).',
+    session: "s1",
+  });
+
+  const kept = JSON.parse(
+    await readFile(
+      join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
+      "utf8",
+    ),
+  );
+  expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
+    by: "agent",
+    instructions: "Fix failing checks.",
+  });
+
+  tool("c2", { stop: true });
+  expect((await app.find((line) => line.id === "c2")).line.content).toBe(
+    "Stopped watching #42 in orbit/api. Nothing more is told of it.",
+  );
+
+  app.send({ type: "stop" });
+  await done;
+});
+
+it("watches a pull request from its row with the instructions asked, and stops from the row", async () => {
+  await answers([{ name: "lint" }]);
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  await app.find(() => true);
+  app.send({
+    type: "session",
+    event: "started",
+    id: "s1",
+    project: PROJECT,
+    cwd: dir,
+    worktree: false,
+  });
+  app.send({
+    type: "command",
+    project: PROJECT,
+    session: "s1",
+    cwd: dir,
+    command: "gh pr create --fill",
+    ok: true,
+    output: `${URL}\n`,
+    truncated: false,
+    withheld: false,
+  });
+  const shown = await app.find(
+    (line) => line.type === "section" && line.rows.length === 1,
+  );
+  expect(
+    shown.line.rows[0].actions.map((one: { id: string }) => one.id),
+  ).toContain("watch");
+
+  const action = (id: string, name: string, input = {}) => ({
+    type: "action",
+    id,
+    section: "pulls",
+    action: name,
+    row: "pr:github.com/orbit/api#42",
+    input,
+    project: PROJECT,
+    session: "s1",
+  });
+  app.send(action("a1", "watch", { instructions: "Merge once green." }));
+  expect((await app.find((line) => line.id === "a1")).line).toEqual({
+    type: "result",
+    id: "a1",
+  });
+  const watched = await app.find(
+    (line) =>
+      line.type === "section" && line.rows[0]?.facts?.[0]?.label === "Watching",
+  );
+  expect(watched.line.rows[0].facts[1]).toEqual({
+    label: "Instructions",
+    text: "Merge once green.",
+  });
+  expect(
+    watched.line.rows[0].actions.map((one: { id: string }) => one.id),
+  ).toContain("unwatch");
+
+  app.send(action("a2", "unwatch"));
+  expect((await app.find((line) => line.id === "a2")).line).toEqual({
+    type: "result",
+    id: "a2",
+  });
+  const unwatched = await app.find(
+    (line) =>
+      line.type === "section" && line.rows[0]?.facts?.[0]?.label !== "Watching",
+    watched.at + 1,
+  );
+  expect(
+    unwatched.line.rows[0].actions.map((one: { id: string }) => one.id),
+  ).toContain("watch");
+
+  app.send({ type: "stop" });
+  await done;
+});

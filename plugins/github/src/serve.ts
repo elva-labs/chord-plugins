@@ -13,6 +13,7 @@ import {
   GUIDE_URL,
   headerOf,
   heardOf,
+  instructionsOf,
   keyOfReviewRow,
   keyOfRow,
   markOf,
@@ -24,7 +25,9 @@ import {
   SECTION,
   sessionOf,
   TITLE,
+  UNWATCH,
   VIEW,
+  WATCH,
 } from "./app.js";
 import { gh } from "./gh.js";
 import { Chosen } from "./chosen.js";
@@ -36,6 +39,49 @@ import { Reviews } from "./reviews.js";
 import { clock } from "./schedule.js";
 import { Store } from "./store.js";
 import { Watch } from "./watch.js";
+import { repoOf } from "./wording.js";
+
+/** What the agent is told of the watch tool. */
+const WATCH_TOOL = {
+  description:
+    "Watches a pull request for this session. The conversation is told when its checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed, and the watch ends with the merge or the close. Each notice says what changed and the gh command that reads the rest. pr is the pull request's number, owner/repo#number or address; without it the session's only open pull request is watched. instructions, what the prompter asked to be done when told, are repeated with each notice. stop: true ends the watch.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      pr: {
+        type: ["string", "number"],
+        description:
+          "The pull request: its number, owner/repo#number or address.",
+      },
+      instructions: {
+        type: "string",
+        description:
+          "What to do when told, as the prompter asked, repeated with each notice. 2 KiB at most.",
+      },
+      stop: {
+        type: "boolean",
+        description: "Ends the watch instead of starting one.",
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+/** What the watch tool answers once a watch starts. */
+export function watchingText(
+  ref: { number: number; host: string; owner: string; name: string },
+  instructions: string | null,
+): string {
+  const tag = `#${ref.number}`;
+  return [
+    `Watching ${tag} in ${repoOf(ref)}.`,
+    "This conversation is told when checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed.",
+    ...(instructions === null
+      ? []
+      : ["The instructions are repeated with each notice."]),
+    `It ends when ${tag} is merged or closed.`,
+  ].join(" ");
+}
 
 /** Runs the plugin until the app stops it or the input ends. */
 export async function serve(options: RunOptions = {}): Promise<void> {
@@ -53,9 +99,9 @@ export async function serve(options: RunOptions = {}): Promise<void> {
         void p.refresh(SECTION, project, session);
         offers.changed();
       },
-      mark: (project, session, tally) =>
-        p.mark(project, session, markOf(tally)),
+      mark: (project, session, sign) => p.mark(project, session, markOf(sign)),
       notify: (project, session, text) => p.notify(project, text, session),
+      tell: (session, text) => p.tell(session, text),
     },
   });
 
@@ -118,6 +164,63 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     await watch.merge(session, keyOfRow(row?.id));
   });
 
+  p.action(SECTION, WATCH, async ({ row, session, project, input }) => {
+    if (session === null) {
+      throw new Error("a watch is for a session: use the session's fold");
+    }
+    const key = keyOfRow(row?.id);
+    const line = watch
+      .viewOf(session)
+      .lines.find((one) => one.pull.key === key);
+    if (line === undefined) {
+      throw new Error("that pull request is no longer shown");
+    }
+    await watch.watchPull(
+      session,
+      project,
+      line.pull,
+      instructionsOf(input),
+      "user",
+    );
+  });
+
+  p.action(SECTION, UNWATCH, ({ row, session }) => {
+    watch.unwatch(session, keyOfRow(row?.id));
+  });
+
+  p.tool("watch", WATCH_TOOL, async (args, { project, session }) => {
+    if (session === null) {
+      throw new Error(
+        "This call names no session, and a watch tells the session that started it. Call it from the session's own conversation.",
+      );
+    }
+    if (
+      args.pr !== undefined &&
+      typeof args.pr !== "string" &&
+      typeof args.pr !== "number"
+    ) {
+      throw new Error(
+        "pr is the pull request's number, owner/repo#number or address.",
+      );
+    }
+    if (args.stop === true) {
+      const ref = watch.unwatchPull(session, args.pr);
+      return `Stopped watching #${ref.number} in ${repoOf(ref)}. Nothing more is told of it.`;
+    }
+    const given =
+      typeof args.instructions === "string" && args.instructions.trim() !== ""
+        ? args.instructions.trim()
+        : null;
+    const ref = await watch.watchPull(
+      session,
+      project,
+      args.pr,
+      given,
+      "agent",
+    );
+    return watchingText(ref, given);
+  });
+
   p.action(SECTION, GUIDE, ({ openUrl }) => openUrl(GUIDE_URL));
 
   p.action(SECTION, REFRESH, async () => {
@@ -145,6 +248,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
 
   p.on("hello", (event) => {
     for (const project of event.projects) opened(project);
+    watch.ready();
   });
 
   p.on("project", (event) => {
@@ -172,6 +276,10 @@ export async function serve(options: RunOptions = {}): Promise<void> {
 
   p.on("sent", (event) => offers.sent(event.answers, event.outcome));
 
+  p.on("told", (event) =>
+    watch.outcome(event.id, event.session, event.outcome),
+  );
+
   p.on("stop", () => {
     watch.stop();
     offers.stop();
@@ -179,4 +287,5 @@ export async function serve(options: RunOptions = {}): Promise<void> {
 
   await Promise.all([watch.start(), offers.start()]);
   await p.run(options);
+  await watch.written();
 }

@@ -21,10 +21,26 @@ export interface Check {
 /** A reviewer's latest review. */
 export interface Review {
   login: string;
-  /** The reviewer's name, or their login when they gave none. */
-  who: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | string;
   /** When it was submitted, in milliseconds since the epoch. */
+  at: number;
+  /** How many inline comments it holds. */
+  comments: number;
+  /** Whether a bot gave it. */
+  bot: boolean;
+}
+
+/** Someone on GitHub, by login. Their profile's name is free text, so it
+    is never read. */
+export interface Person {
+  login: string;
+}
+
+/** A comment in the pull request's conversation. */
+export interface Comment extends Person {
+  /** Whether a bot wrote it. */
+  bot: boolean;
+  /** When it was written, in milliseconds since the epoch. */
   at: number;
 }
 
@@ -40,6 +56,8 @@ export interface Pull extends PullRef {
   /** The repository the head branch is in, or null when it is gone. */
   headRepo: Repo | null;
   base: string;
+  /** The commit the base branch is at. */
+  baseOid: string;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** GitHub's mergeStateStatus: CLEAN, BLOCKED, BEHIND, DIRTY, ... */
   mergeState: string;
@@ -51,6 +69,13 @@ export interface Pull extends PullRef {
   asked: string[];
   /** When it was merged or closed, in milliseconds since the epoch. */
   closedAt: number | null;
+  /** The newest comments of its conversation, oldest first. */
+  comments: Comment[];
+  /** How many comments its conversation holds in all. */
+  commentCount: number;
+  /** Who merged it, or who closed it last, when that is known. */
+  mergedBy: Person | null;
+  closedBy: Person | null;
 }
 
 /** How the signed-in user may merge into a repository. */
@@ -80,10 +105,16 @@ export interface Read {
   /** How many calls are left, and when that count starts again, in
       milliseconds since the epoch. */
   rate: { remaining: number; resetAt: number } | null;
+  /** What the answer's errors said, as one line, such as why a pull
+      request asked for is not in `pulls`. */
+  said: string;
 }
 
 /** How many pull requests a branch is looked up for. */
 const PER_BRANCH = 5;
+
+/** How many of a conversation's newest comments are read. */
+export const COMMENTS = 20;
 
 /** How many of a head commit's checks are read. */
 export const CHECKS = 100;
@@ -105,19 +136,28 @@ export const HEAD_CHECKS = `commits(last: 1) { nodes { commit { statusCheckRollu
 
 /** A pull request's fields, as a query's fragment named `pull`. */
 export const PULL = `fragment pull on PullRequest {
-  number title url state isDraft headRefName headRefOid baseRefName
+  number title url state isDraft headRefName headRefOid baseRefName baseRefOid
   mergeable mergeStateStatus reviewDecision closedAt mergedAt
   headRepository { name owner { login } }
   reviewRequests(first: 20) { nodes { requestedReviewer {
     __typename
-    ... on User { login name }
+    ... on User { login }
     ... on Team { name }
     ... on Bot { login }
     ... on Mannequin { login }
   } } }
   latestReviews(first: 30) { nodes {
     state submittedAt
-    author { login ... on User { name } }
+    author { __typename login }
+    comments { totalCount }
+  } }
+  comments(last: ${COMMENTS}) { totalCount nodes {
+    createdAt
+    author { __typename login }
+  } }
+  mergedBy { login }
+  timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes {
+    ... on ClosedEvent { actor { login } }
   } }
   ${HEAD_CHECKS}
 }`;
@@ -160,7 +200,7 @@ ${PULL}`;
 export async function readRepo(
   run: Gh,
   ask: Ask,
-): Promise<Read | { trouble: Trouble } | { gone: true }> {
+): Promise<Read | { trouble: Trouble } | { gone: true; said: string }> {
   const { fields } = queryOf(ask);
   let answer;
   try {
@@ -174,10 +214,15 @@ export async function readRepo(
   const parsed = parse(answer.stdout);
   const data = parsed?.data;
   if (!isObject(data) || !isObject(data.repository)) {
-    if (parsed !== null && gone(parsed)) return { gone: true };
+    if (parsed !== null && gone(parsed)) {
+      return { gone: true, said: messages(parsed) };
+    }
     return { trouble: failedOf(answer, parsed, ask.host) };
   }
-  return readOf(ask, data);
+  return {
+    ...readOf(ask, data),
+    said: parsed === null ? "" : messages(parsed),
+  };
 }
 
 /** What stood in the way of a GraphQL call that did not answer with what
@@ -203,7 +248,10 @@ export function failedOf(
 }
 
 /** What one repository's answer holds. */
-export function readOf(ask: Ask, data: Record<string, unknown>): Read {
+export function readOf(
+  ask: Ask,
+  data: Record<string, unknown>,
+): Omit<Read, "said"> {
   const repository = data.repository as Record<string, unknown>;
   const repo: Repo = { host: ask.host, owner: ask.owner, name: ask.name };
   const pulls = new Map<string, Pull>();
@@ -284,6 +332,7 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
         ? { host: repo.host, owner: headOwner, name: text(head.name) }
         : null,
     base: text(node.baseRefName),
+    baseOid: text(node.baseRefOid),
     mergeable:
       node.mergeable === "MERGEABLE" || node.mergeable === "CONFLICTING"
         ? node.mergeable
@@ -299,7 +348,45 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
     reviews: reviewsOf(node.latestReviews),
     asked: askedOf(node.reviewRequests),
     closedAt: Number.isNaN(closed) ? null : closed,
+    comments: commentsOf(node.comments),
+    commentCount: Number(path(node, ["comments", "totalCount"])) || 0,
+    mergedBy: personOf(node.mergedBy),
+    closedBy: personOf(path(node.timelineItems, ["nodes", 0, "actor"])),
   };
+}
+
+/** Someone as GitHub writes an author or an actor, or null for none. */
+export function personOf(author: unknown): Person | null {
+  if (!isObject(author)) return null;
+  const login = text(author.login);
+  if (login === "") return null;
+  return { login };
+}
+
+/** The conversation's comments read, oldest first. A comment whose
+    author is gone is left out. */
+export function commentsOf(comments: unknown): Comment[] {
+  const nodes = path(comments, ["nodes"]);
+  if (!Array.isArray(nodes)) return [];
+  const found: Comment[] = [];
+  for (const node of nodes) {
+    if (!isObject(node)) continue;
+    const person = personOf(node.author);
+    if (person === null) continue;
+    found.push({
+      ...person,
+      bot: isBot(node.author, person.login),
+      at: Date.parse(text(node.createdAt)) || 0,
+    });
+  }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/** Whether an author is a bot, by its kind or its login. */
+function isBot(author: unknown, login: string): boolean {
+  return (
+    (isObject(author) && author.__typename === "Bot") || login.endsWith("[bot]")
+  );
 }
 
 /** gh's buckets for a check's conclusion or state. */
@@ -384,9 +471,10 @@ export function reviewsOf(latest: unknown): Review[] {
     if (login === "") continue;
     reviews.push({
       login,
-      who: text(node.author.name) || login,
       state: text(node.state),
       at: Date.parse(text(node.submittedAt)) || 0,
+      comments: Number(path(node, ["comments", "totalCount"])) || 0,
+      bot: isBot(node.author, login),
     });
   }
   return reviews;
@@ -399,7 +487,7 @@ function askedOf(requests: unknown): string[] {
   for (const node of nodes) {
     const reviewer = path(node, ["requestedReviewer"]);
     if (!isObject(reviewer)) continue;
-    const name = text(reviewer.name) || text(reviewer.login);
+    const name = text(reviewer.login) || text(reviewer.name);
     if (name !== "") asked.push(name);
   }
   return asked;

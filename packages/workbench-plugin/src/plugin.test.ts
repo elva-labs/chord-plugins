@@ -862,6 +862,92 @@ it("refuses a start, a send or a web address the app would drop", () => {
   expect(() =>
     p.openUrl("/srv/orbit-api", "9d1e", "javascript:alert(1)"),
   ).toThrow(/web address/);
+  expect(() => p.tell("6f2a", "/clear")).toThrow(/begin with/);
+  expect(() => p.tell("6f2a", "x".repeat(4 * 1024 + 1))).toThrow(/4096 bytes/);
+  expect(() => p.tell("6f2a", "Hi.", "i".repeat(129))).toThrow(/id/);
+});
+
+it("tells a session a line under an id, and hands what came of it to the told listener", async () => {
+  const { input, output, line, send } = streams();
+  const heard: unknown[] = [];
+  const p = plugin({ name: "github", version: "0.3.0" });
+  p.on("told", (event) => heard.push(event));
+  const running = p.run({ input, output });
+  await line(0);
+
+  const first = p.tell("6f2a", "#42 in orbit/api: all 3 checks passed.");
+  expect(await line(1)).toEqual({
+    type: "tell",
+    id: first,
+    session: "6f2a",
+    text: "#42 in orbit/api: all 3 checks passed.",
+  });
+  expect(p.tell("6f2a", "Again.", "t7")).toBe("t7");
+  expect(await line(2)).toEqual({
+    type: "tell",
+    id: "t7",
+    session: "6f2a",
+    text: "Again.",
+  });
+  expect(p.tell("6f2a", "Once more.")).not.toBe(first);
+
+  send({ type: "told", id: "t7", session: "6f2a", outcome: "held" });
+  send({ type: "told", id: "t7", session: "6f2a", outcome: "delivered" });
+  await line(3);
+  for (let at = 0; at < 50 && heard.length < 2; at++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(heard).toEqual([
+    { type: "told", id: "t7", session: "6f2a", outcome: "held" },
+    { type: "told", id: "t7", session: "6f2a", outcome: "delivered" },
+  ]);
+  input.end();
+  await running;
+});
+
+it("greets with an action's dialog words and sends a mark's word", async () => {
+  const { input, output, line } = streams();
+  const p = plugin({ name: "github", version: "0.3.0" });
+  p.section("pulls", {
+    title: "Pull requests",
+    actions: [
+      {
+        id: "watch",
+        label: "Watch",
+        title: "Watch #42",
+        run: "Watch",
+        help: "The session is told when it changes.",
+      },
+    ],
+    rows: () => [],
+  });
+  const running = p.run({ input, output });
+  expect((await line(0)).sections[0].actions).toEqual([
+    {
+      id: "watch",
+      label: "Watch",
+      title: "Watch #42",
+      run: "Watch",
+      help: "The session is told when it changes.",
+    },
+  ]);
+  p.mark("/srv/orbit-api", "6f2a", {
+    icon: "watch",
+    word: "checks running",
+    state: "busy",
+    label: "Watching #42: checks running",
+  });
+  expect(await line(1)).toEqual({
+    type: "mark",
+    project: "/srv/orbit-api",
+    session: "6f2a",
+    icon: "watch",
+    word: "checks running",
+    state: "busy",
+    label: "Watching #42: checks running",
+  });
+  input.end();
+  await running;
 });
 
 it("ends the loop when it is told to stop", async () => {

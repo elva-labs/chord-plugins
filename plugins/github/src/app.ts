@@ -23,8 +23,10 @@ import {
   reviewsOf,
   stateOf,
   summaryOf,
+  type Eye,
   type Tally,
 } from "./standing.js";
+import type { By } from "./watches.js";
 
 /** The fold's id and title. */
 export const SECTION = "pulls";
@@ -36,6 +38,14 @@ export const MERGE = "merge";
 export const REFRESH = "refresh";
 export const VIEW = "view";
 export const GUIDE = "guide";
+export const WATCH = "watch";
+export const UNWATCH = "unwatch";
+
+/** The field the Watch action asks for the instructions in. */
+export const INSTRUCTIONS = "instructions";
+
+/** The longest help line an action's dialog says. */
+const HELP_MAX = 200;
 
 /** Where gh is installed from, and the row ids of what it needs. */
 export const GUIDE_URL = "https://cli.github.com";
@@ -94,11 +104,20 @@ export function heardOf(event: CommandEvent): Heard {
   };
 }
 
+/** A session's watch on a pull request, as its row shows it. */
+export interface Watching {
+  since: number;
+  by: By;
+  instructions: string | null;
+}
+
 /** A pull request as a session's fold shows it. */
 export interface Line {
   pull: Pull;
   /** How it would be merged, when the user may merge it as it is. */
   merge: "merge" | "squash" | "rebase" | null;
+  /** The session's watch on it, while there is one. */
+  watch?: Watching | null;
 }
 
 /** What a session's fold shows. */
@@ -220,10 +239,18 @@ function needRows(need: Need, platform: string): Row[] {
 /** One pull request's row. */
 export function rowOf(line: Line, withRepo: boolean): Row {
   const { pull } = line;
-  const parts = [...(withRepo ? [pull.name] : []), pull.head, summaryOf(pull)];
+  const watch = line.watch ?? null;
+  const parts = [
+    ...(withRepo ? [pull.name] : []),
+    pull.head,
+    ...(watch === null ? [] : ["watching"]),
+    summaryOf(pull),
+  ];
   const state = stateOf(pull);
   const actions: Action[] = [{ id: OPEN, label: "Open on GitHub" }];
   if (line.merge !== null) actions.push(mergeOf(pull, line.merge));
+  if (watch !== null) actions.push({ id: UNWATCH, label: "Stop watching" });
+  else if (pull.state === "OPEN") actions.push(watchOf(pull));
   return {
     id: rowId(pull.key),
     label: `#${pull.number} ${pull.title}`,
@@ -231,8 +258,58 @@ export function rowOf(line: Line, withRepo: boolean): Row {
     ...(state === null ? {} : { state }),
     actions,
     default: OPEN,
-    facts: factsOf(pull).slice(0, 8),
+    facts: [...watchFacts(watch, state), ...factsOf(pull)].slice(0, 8),
   };
+}
+
+/** The Watch action, which asks for the instructions to keep with the
+    watch. */
+function watchOf(pull: Pull): Action {
+  const help = (base: string): string =>
+    `This session is told in its conversation when checks finish, a review or comment comes, it conflicts with ${base}, or it is merged or closed. The watch ends when it is merged or closed.`;
+  const long = help(pull.base);
+  return {
+    id: WATCH,
+    label: "Watch",
+    title: `Watch #${pull.number}`,
+    run: "Watch",
+    help: [...long].length <= HELP_MAX ? long : help("its base"),
+    input: [
+      {
+        id: INSTRUCTIONS,
+        label: "Instructions sent with each notice (optional)",
+        kind: "text",
+        placeholder: "Leave empty to be told only",
+      },
+    ],
+  };
+}
+
+/** What a watched row says first: since when it is watched and until
+    what, and the instructions kept with it. */
+function watchFacts(watch: Watching | null, state: Fact["state"]): Fact[] {
+  if (watch === null) return [];
+  const since = `since ${timeOf(watch.since)}`;
+  const facts: Fact[] = [
+    {
+      label: "Watching",
+      text:
+        watch.by === "agent"
+          ? `${since}, started by the agent`
+          : `${since}, until it is merged or closed`,
+      state: state ?? null,
+    },
+  ];
+  if (watch.instructions !== null) {
+    facts.push({ label: "Instructions", text: watch.instructions });
+  }
+  return facts;
+}
+
+/** The instructions the Watch action was given, or null for none. */
+export function instructionsOf(input: Record<string, string>): string | null {
+  const said = input[INSTRUCTIONS]?.trim() ?? "";
+  return said === "" ? null : said;
 }
 
 const METHOD = {
@@ -408,9 +485,25 @@ export function timeOf(at: number): string {
   return `${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
-/** The mark on a session's row, or null to take it away. */
-export function markOf(tally: Tally | null): Mark | null {
-  if (tally === null) return null;
+const EYES = {
+  watch: "watch",
+  merged: "check",
+  closed: "pull-request",
+} as const;
+
+/** The mark on a session's row, or null to take it away: the eye of a
+    watch, or the tally of its pull requests. */
+export function markOf(sign: Tally | Eye | null): Mark | null {
+  if (sign === null) return null;
+  if ("word" in sign) {
+    return {
+      icon: EYES[sign.icon],
+      word: sign.word,
+      state: sign.state,
+      label: sign.label,
+    };
+  }
+  const tally = sign;
   return {
     icon: "pull-request",
     count: tally.count,

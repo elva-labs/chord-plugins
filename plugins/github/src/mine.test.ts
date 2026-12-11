@@ -53,7 +53,7 @@ it("searches a whole host, each pull request in the repository GitHub names", as
   ]);
 });
 
-it("reads titles and names as plain words, and rebuilds each address", async () => {
+it("reads titles as plain words, names people by login, and rebuilds each address", async () => {
   const gh = fakeGh(() =>
     found([
       {
@@ -81,8 +81,8 @@ it("reads titles and names as plain words, and rebuilds each address", async () 
   expect(read.pulls[0]).toMatchObject({
     title: "Cache 'the' token",
     url: "https://github.com/orbit/api/pull/50",
-    reviews: [{ who: "Grace Hopper" }],
-    asked: ["core"],
+    reviews: [{ login: "grace" }],
+    asked: ["linus", "core"],
   });
   expect(read.pulls[1]?.title).toBe("#51");
 });

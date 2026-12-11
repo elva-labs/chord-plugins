@@ -70,7 +70,7 @@ export interface Reviews {
     come, or nothing asked of anyone. */
 export function reviewsOf(pull: Pull): Reviews {
   const by = (state: string): string[] =>
-    pull.reviews.filter((review) => review.state === state).map((r) => r.who);
+    pull.reviews.filter((review) => review.state === state).map((r) => r.login);
   const changes = by("CHANGES_REQUESTED");
   if (pull.decision === "CHANGES_REQUESTED" || changes.length > 0) {
     return { kind: "changes", who: changes, state: "failed" };
@@ -154,4 +154,83 @@ export function tallyOf(pulls: Pull[]): Tally | null {
           : "all well";
   const noun = open.length === 1 ? "pull request" : "pull requests";
   return { count: open.length, state, label: `${open.length} ${noun}, ${why}` };
+}
+
+/** The mark of a watched pull request, or of a watch that just ended: an
+    eye while it is watched, a word for how it stands, the state that
+    tints it, and the long form hovering it says. */
+export interface Eye {
+  icon: "watch" | "merged" | "closed";
+  word: string;
+  state: State | null;
+  label: string;
+}
+
+/** How a watched open pull request stands, the worst first: a failed
+    check, changes requested, a conflict, checks running, a review asked,
+    ready to merge. */
+export function eyeOf(pull: Pull): Eye {
+  const checks = checksOf(pull);
+  const reviews = reviewsOf(pull);
+  const eye = (word: string, state: State | null, long = word): Eye => ({
+    icon: "watch",
+    word,
+    state,
+    label: `Watching #${pull.number}: ${long}`,
+  });
+  if (checks.failed.length > 0) {
+    const [one, ...rest] = checks.failed;
+    const named = rest.length === 0 ? one : `${one} and ${rest.length} more`;
+    return eye("check failed", "failed", `a check failed, ${named}`);
+  }
+  if (reviews.kind === "changes") {
+    return eye("changes asked", "failed", "changes requested");
+  }
+  if (pull.mergeable === "CONFLICTING") {
+    return eye("conflicts", "failed", `conflicts with ${pull.base}`);
+  }
+  if (checks.running > 0) return eye("checks running", "busy");
+  if (reviews.kind === "asked") return eye("review asked", "waiting");
+  if (readyToMerge(pull)) return eye("ready to merge", "ok");
+  if (pull.draft) return eye("draft", null);
+  return eye("watching", "ok", summaryOf(pull));
+}
+
+/** The worst of a session's watched pull requests' marks, the first of
+    them on a tie, or null for none. */
+export function worstEye(eyes: Eye[]): Eye | null {
+  let found: Eye | null = null;
+  for (const eye of eyes) {
+    if (found === null) found = eye;
+    else if (
+      ORDER.indexOf(eye.state ?? "ok") > ORDER.indexOf(found.state ?? "ok")
+    ) {
+      found = eye;
+    }
+  }
+  return found;
+}
+
+/** The mark of a watch that ended a moment ago. */
+export function endEyeOf(end: {
+  number: number;
+  kind: "merged" | "closed";
+  base: string;
+}): Eye {
+  return end.kind === "merged"
+    ? {
+        icon: "merged",
+        word: "merged",
+        state: "ok",
+        label:
+          end.base === ""
+            ? `#${end.number} merged`
+            : `#${end.number} merged into ${end.base}`,
+      }
+    : {
+        icon: "closed",
+        word: "closed",
+        state: null,
+        label: `#${end.number} closed`,
+      };
 }

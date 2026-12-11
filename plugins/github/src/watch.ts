@@ -8,6 +8,7 @@
  */
 
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   pullKey,
   pullOfUrl,
@@ -56,17 +57,30 @@ import {
   type Rights,
 } from "./pulls.js";
 import { Schedule, type Clock, type Outcome } from "./schedule.js";
-import { readyToMerge, tallyOf, type Tally } from "./standing.js";
+import {
+  endEyeOf,
+  eyeOf,
+  readyToMerge,
+  tallyOf,
+  worstEye,
+  type Eye,
+  type Tally,
+} from "./standing.js";
 import type { Store } from "./store.js";
+import { Watches, type By } from "./watches.js";
+import { listed, repoOf } from "./wording.js";
 
 /** What the plugin tells the app. */
 export interface Out {
   /** Sends a session's fold again. */
   fold(project: string, session: string): void;
   /** Puts the mark on a session's row, or takes it away. */
-  mark(project: string, session: string, tally: Tally | null): void;
+  mark(project: string, session: string, sign: Tally | Eye | null): void;
   /** Puts a line on a session's row. */
   notify(project: string, session: string, text: string): void;
+  /** Tells a session a line in its conversation, answering with the
+      line's id. Without it a watched session's notices go on its row. */
+  tell?(session: string, text: string): string;
 }
 
 /** What the plugin works with. */
@@ -78,6 +92,8 @@ export interface Needs {
   out: Out;
   /** The rate-limited hosts, when other readers share them. */
   pauses?: Pauses;
+  /** The watches, kept beside the claims unless given. */
+  watches?: Watches;
 }
 
 /** How long session news waits for more before a read, so the sessions
@@ -99,6 +115,12 @@ export const HOST_TRIES = 3;
 /** How new a pull request found by looking must be for a `gh pr create`
     whose output was held back to claim it. */
 export const MADE_MS = 10 * 60_000;
+
+/** How often a watched open pull request is read, and how often for a
+    while after its head moved. */
+export const WATCHED_MS = 60_000;
+export const PUSHED_MS = 30_000;
+export const PUSHED_FOR_MS = 10 * 60_000;
 
 /** The permissions that may merge. */
 const MERGERS = new Set(["ADMIN", "MAINTAIN", "WRITE"]);
@@ -148,6 +170,9 @@ export class Watch {
   readonly #seen = new Map<string, Seen>();
   readonly #folds = new Map<string, string>();
   readonly #marks = new Map<string, string>();
+  readonly #watches: Watches;
+  /** When each watched pull request's head was last seen to move. */
+  readonly #moved = new Map<string, number>();
   #settle: (() => void) | null = null;
   readonly schedule: Schedule;
 
@@ -159,13 +184,218 @@ export class Watch {
     this.#out = needs.out;
     this.#paused = needs.pauses ?? new Pauses();
     this.schedule = new Schedule(needs.clock, () => this.#read());
+    this.#watches =
+      needs.watches ??
+      new Watches(needs.clock, join(dirname(needs.store.path), "watches.json"));
+    const out = needs.out;
+    this.#watches.attach({
+      tell: (session, text) => {
+        if (out.tell === undefined) throw new Error("nothing to tell with");
+        return out.tell(session, text);
+      },
+      notify: (project, session, text) => out.notify(project, session, text),
+      changed: () => {
+        this.#send(this.#world(this.#clock.now()));
+      },
+    });
   }
 
-  /** Reads the claims kept on disk, and checks that gh is there and
-      signed in. */
+  /** Reads the claims and the watches kept on disk, checks that gh is
+      there and signed in, and reads soon when a pull request is
+      watched. */
   async start(): Promise<void> {
-    await this.#store.load(this.#clock.now());
+    const now = this.#clock.now();
+    await Promise.all([this.#store.load(now), this.#watches.load(now)]);
     await this.check();
+    if (this.#watches.keys().size > 0) this.#soon();
+  }
+
+  /** Resolves once the watches' writes on their way are done. */
+  written(): Promise<void> {
+    return this.#watches.written();
+  }
+
+  /** The app is there: what the watches kept and did not tell yet is
+      told. */
+  ready(): void {
+    this.#watches.ready();
+  }
+
+  /** What came of a line told to a session. */
+  outcome(sent: string, session: string, outcome: string): void {
+    this.#watches.told(sent, session, outcome);
+  }
+
+  /**
+   * Starts a session's watch on a pull request: the one `pr` names, by
+   * its number among the session's, as owner/repo#number or by its
+   * address, or the session's only open one. A watch the session has
+   * already is given the new instructions. The pull request is claimed
+   * for the session when no other has it, and read at once.
+   */
+  async watchPull(
+    id: string,
+    project: string,
+    pr: unknown,
+    instructions: string | null,
+    by: By,
+  ): Promise<PullRef> {
+    const ref = this.#resolve(id, pr);
+    const key = pullKey(ref);
+    const known = this.#pulls.get(key) ?? (await this.#look(ref));
+    if (known.state !== "OPEN") {
+      const what = known.state === "MERGED" ? "merged" : "closed";
+      throw new Error(
+        `#${ref.number} in ${repoOf(ref)} is ${what}, so there is nothing to watch.`,
+      );
+    }
+    const now = this.#clock.now();
+    this.#watches.start(id, project, ref, instructions, by, now);
+    if (this.#store.claim(id, key, now, false)) {
+      void this.#store.save().catch(() => undefined);
+    }
+    this.#send(this.#world(now));
+    void this.schedule.now();
+    return ref;
+  }
+
+  /** Reads a pull request not read yet, so a watch starts only on one
+      GitHub has: otherwise what gh said is the refusal. */
+  async #look(ref: PullRef): Promise<Pull> {
+    const tag = `#${ref.number} in ${repoOf(ref)}`;
+    const refused = (why: string): Error => {
+      const said = /[.!?]$/.test(why.trim()) ? why.trim() : `${why.trim()}.`;
+      return new Error(`Could not watch ${tag}: ${said} Nothing is watched.`);
+    };
+    let answer: Awaited<ReturnType<typeof readRepo>>;
+    try {
+      answer = await readRepo(this.#gh, {
+        host: ref.host,
+        owner: ref.owner,
+        name: ref.name,
+        numbers: [ref.number],
+        branches: [],
+      });
+    } catch (error) {
+      throw refused(
+        `gh said ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    if ("gone" in answer) {
+      throw refused(
+        answer.said === ""
+          ? `${ref.host} cannot find ${ref.owner}/${ref.name}.`
+          : `gh said ${answer.said}`,
+      );
+    }
+    if ("trouble" in answer) throw refused(lookTrouble(answer.trouble));
+    const pull = answer.pulls.get(pullKey(ref));
+    if (pull === undefined) {
+      throw refused(
+        answer.said === ""
+          ? `${ref.host} has no such pull request.`
+          : `gh said ${answer.said}`,
+      );
+    }
+    return pull;
+  }
+
+  /** Ends a session's watch on the pull request `pr` names, or on the one
+      it watches. */
+  unwatchPull(id: string, pr: unknown): PullRef {
+    let key: string;
+    let ref: PullRef;
+    if (pr === undefined || pr === null || pr === "") {
+      const watched = this.#watches.watched(id);
+      const [only] = watched;
+      if (only === undefined) {
+        throw new Error("This session watches no pull request.");
+      }
+      if (watched.length > 1) {
+        throw new Error(
+          `This session watches ${listed(watched.map(([, kept]) => `#${kept.ref.number} in ${repoOf(kept.ref)}`))}. Name the one to stop with pr.`,
+        );
+      }
+      [key, { ref }] = only;
+    } else {
+      ref = this.#resolve(id, pr, true);
+      key = pullKey(ref);
+    }
+    this.unwatch(id, key);
+    return ref;
+  }
+
+  /** Ends a session's watch on a pull request its fold shows. */
+  unwatch(id: string | null, key: string | null): void {
+    if (id === null || key === null || !this.#watches.stop(id, key)) {
+      throw new Error("that pull request is not watched");
+    }
+    this.#send(this.#world(this.#clock.now()));
+  }
+
+  /** The session's watch on a pull request, while there is one. */
+  watchOf(id: string | null, key: string | null): boolean {
+    return id !== null && key !== null && this.#watches.of(id, key) !== null;
+  }
+
+  /** The pull request a tool's `pr` names for a session. */
+  #resolve(id: string, pr: unknown, watched = false): PullRef {
+    const lines = this.viewOf(id).lines.map((line) => line.pull);
+    const mine: PullRef[] = watched
+      ? this.#watches.watched(id).map(([, kept]) => kept.ref)
+      : lines;
+    const named = (ref: PullRef): string => `#${ref.number} in ${repoOf(ref)}`;
+    if (isRef(pr)) return pr;
+    if (pr === undefined || pr === null || pr === "") {
+      const open = lines.filter((pull) => pull.state === "OPEN");
+      const [only] = open;
+      if (only !== undefined && open.length === 1) return only;
+      if (only === undefined) {
+        throw new Error(
+          "This session has no open pull request. Name one with pr: its number, owner/repo#number or its address.",
+        );
+      }
+      throw new Error(
+        `This session has ${open.length} open pull requests, ${listed(open.map(named))}. Name one with pr.`,
+      );
+    }
+    const text = String(pr).trim();
+    const number = /^#?(\d+)$/.exec(text);
+    if (number !== null) {
+      const n = Number(number[1]);
+      const found = mine.filter((ref) => ref.number === n);
+      const [only] = found;
+      if (only !== undefined && found.length === 1) return only;
+      if (only === undefined) {
+        throw new Error(
+          `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
+        );
+      }
+      throw new Error(
+        `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n}.`,
+      );
+    }
+    const address = pullOfUrl(text);
+    if (address !== null) return address;
+    const short =
+      /^(?:([A-Za-z0-9.-]+)\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/.exec(
+        text,
+      );
+    if (short !== null) {
+      const [, host, owner = "", name = "", n = "0"] = short;
+      const ref = { host: "github.com", owner, name, number: Number(n) };
+      if (host !== undefined) return { ...ref, host: host.toLowerCase() };
+      // A repository the session's pull requests are in names its host.
+      const same = mine.find(
+        (one) =>
+          one.owner.toLowerCase() === owner.toLowerCase() &&
+          one.name.toLowerCase() === name.toLowerCase(),
+      );
+      return same === undefined ? ref : { ...ref, host: same.host };
+    }
+    throw new Error(
+      `${text} names no pull request. Give its number, owner/repo#number or its address.`,
+    );
   }
 
   /** Looks for gh and a sign-in: one `gh auth status`, which is also what
@@ -195,17 +425,19 @@ export class Watch {
     return null;
   }
 
-  /** Stops the timer. */
+  /** Stops the timers. */
   stop(): void {
     this.#settle?.();
     this.#settle = null;
     this.schedule.stop();
+    this.#watches.close();
   }
 
   /** A session started, or changed, and is running. */
   told(session: Session): void {
     const before = this.#sessions.get(session.id);
     this.#sessions.set(session.id, session);
+    this.#watches.back(session.id);
     if (before === undefined || before.cwd !== session.cwd) {
       this.#places.delete(session.cwd);
     }
@@ -392,7 +624,10 @@ export class Watch {
     let now = this.#clock.now();
     await this.#placeAll();
     const want = wanted(this.#world(now));
-    const claimed = new Set(want.refs.map((ref) => ref.host));
+    const watched = this.#watches.keys();
+    const refs = new Map(want.refs.map((ref) => [pullKey(ref), ref]));
+    for (const [key, ref] of watched) if (!refs.has(key)) refs.set(key, ref);
+    const claimed = new Set([...refs.values()].map((ref) => ref.host));
     const branches = [];
     let signed: ReadonlySet<string> | null = null;
     let unsigned = false;
@@ -413,7 +648,7 @@ export class Watch {
 
     const troubles = new Map<string, Trouble>();
     const asks: Ask[] = [];
-    for (const ask of asksOf(want.refs, branches)) {
+    for (const ask of asksOf([...refs.values()], branches)) {
       const gone = this.#gone.get(repoKey(ask));
       if (gone !== undefined) {
         troubles.set(repoKey(ask), gone);
@@ -476,6 +711,9 @@ export class Watch {
         if (had === undefined || JSON.stringify(had) !== JSON.stringify(pull)) {
           changed = true;
         }
+        if (had !== undefined && had.headOid !== pull.headOid) {
+          this.#moved.set(pull.key, now);
+        }
         this.#pulls.set(pull.key, pull);
         fresh.push(pull);
         const closed = pull.state === "OPEN" ? null : (pull.closedAt ?? now);
@@ -495,11 +733,16 @@ export class Watch {
 
     const world = this.#world(now);
     this.#tell(world, fresh);
-    this.#prune(world, want.refs, branches);
+    for (const pull of fresh) {
+      if (!watched.has(pull.key)) continue;
+      this.#watches.read(pull, this.#viewers.get(pull.host) ?? null);
+    }
+    this.#prune(world, [...refs.values()], branches);
     for (const id of this.#sessions.keys()) {
       if (world.claims.has(id)) this.#store.seen(id, now);
     }
     this.#store.prune(now);
+    this.#watches.prune(now, this.#sessions.keys());
     if (saving) await this.#store.save().catch(() => undefined);
     if (this.#send(this.#world(now))) changed = true;
 
@@ -511,7 +754,30 @@ export class Watch {
       wakes.push((this.#hosts === null ? now : this.#hostsAt) + HOSTS_MS);
     }
     const wake = wakes.length === 0 ? null : Math.min(...wakes);
-    return { watching: this.#watching(world, troubles), changed, wake };
+    return {
+      watching: this.#watching(world, troubles),
+      changed,
+      wake,
+      most: this.#most(now),
+    };
+  }
+
+  /** How long the next read may wait while a session watches an open
+      pull request: a minute, and half that for a while after its head
+      moved. */
+  #most(now: number): number | null {
+    let most: number | null = null;
+    for (const key of this.#watches.keys().keys()) {
+      const pull = this.#pulls.get(key);
+      if (pull !== undefined && pull.state !== "OPEN") continue;
+      const moved = this.#moved.get(key);
+      const wait =
+        moved !== undefined && now - moved < PUSHED_FOR_MS
+          ? PUSHED_MS
+          : WATCHED_MS;
+      most = most === null ? wait : Math.min(most, wait);
+    }
+    return most;
   }
 
   /** Lets go of everything read from a repository GitHub could not find.
@@ -591,6 +857,8 @@ export class Watch {
       for (const id of owners(world, pull.key)) {
         const session = this.#sessions.get(id);
         if (session === undefined) continue;
+        // A watched pull request is told in the conversation instead.
+        if (this.#watches.of(id, pull.key) !== null) continue;
         for (const line of lines) this.#out.notify(session.project, id, line);
       }
     }
@@ -619,6 +887,7 @@ export class Watch {
       if (keep.has(key)) continue;
       this.#pulls.delete(key);
       this.#seen.delete(key);
+      this.#moved.delete(key);
     }
   }
 
@@ -627,6 +896,10 @@ export class Watch {
   #watching(world: World, troubles: Map<string, Trouble>): boolean {
     for (const trouble of troubles.values()) {
       if (trouble.kind === "failed") return true;
+    }
+    for (const key of this.#watches.keys().keys()) {
+      const state = this.#pulls.get(key)?.state;
+      if (state !== "MERGED" && state !== "CLOSED") return true;
     }
     for (const id of this.#sessions.keys()) {
       for (const key of owned(world, id)) {
@@ -652,15 +925,30 @@ export class Watch {
         this.#out.fold(session.project, id);
         changed = true;
       }
-      const tally = tallyOf(view.lines.map((line) => line.pull));
-      const mark = JSON.stringify(tally);
+      const sign = this.#signOf(id, view);
+      const mark = JSON.stringify(sign);
       if (mark !== (this.#marks.get(id) ?? "null")) {
         this.#marks.set(id, mark);
-        this.#out.mark(session.project, id, tally);
+        this.#out.mark(session.project, id, sign);
         changed = true;
       }
     }
     return changed;
+  }
+
+  /** A session's mark: the eye of the pull requests it watches, the end
+      of a watch a moment ago, or the tally of its pull requests. */
+  #signOf(id: string, view: View): Tally | Eye | null {
+    const eyes: Eye[] = [];
+    for (const [key] of this.#watches.watched(id)) {
+      const pull = this.#pulls.get(key);
+      if (pull?.state === "OPEN") eyes.push(eyeOf(pull));
+    }
+    const eye = worstEye(eyes);
+    if (eye !== null) return eye;
+    const end = this.#watches.endOf(id);
+    if (end !== null) return endEyeOf(end);
+    return tallyOf(view.lines.map((line) => line.pull));
   }
 
   #view(world: World, id: string): View {
@@ -669,7 +957,19 @@ export class Watch {
     for (const key of keys) {
       const pull = this.#pulls.get(key);
       if (pull === undefined) continue;
-      lines.push({ pull, merge: this.#mergeOf(pull) });
+      const kept = this.#watches.of(id, key);
+      lines.push({
+        pull,
+        merge: this.#mergeOf(pull),
+        watch:
+          kept === null
+            ? null
+            : {
+                since: kept.since,
+                by: kept.by,
+                instructions: kept.instructions,
+              },
+      });
     }
     lines.sort(
       (a, b) =>
@@ -708,6 +1008,18 @@ export class Watch {
     }
     return null;
   }
+}
+
+/** Whether a value is a pull request's place already. */
+function isRef(value: unknown): value is PullRef {
+  if (typeof value !== "object" || value === null) return false;
+  const ref = value as Record<string, unknown>;
+  return (
+    typeof ref.host === "string" &&
+    typeof ref.owner === "string" &&
+    typeof ref.name === "string" &&
+    typeof ref.number === "number"
+  );
 }
 
 /** How long a check waits for gh before it tells nothing. */
@@ -752,3 +1064,19 @@ function failing(accounts: unknown): boolean {
 
 /** What an empty fold was sent as, which is what a fold never sent is. */
 const EMPTY = JSON.stringify([[], null, []]);
+
+/** What stood in the way of reading a pull request to watch. */
+function lookTrouble(trouble: Trouble): string {
+  switch (trouble.kind) {
+    case "missing":
+      return "gh is not on the PATH.";
+    case "signed-out":
+      return `gh is not signed in to ${trouble.host}.`;
+    case "limited":
+      return `gh is rate limited on ${trouble.host}.`;
+    case "failed":
+      return `gh said ${trouble.text}`;
+    case "gone":
+      return `${trouble.host} cannot find ${trouble.repo}.`;
+  }
+}

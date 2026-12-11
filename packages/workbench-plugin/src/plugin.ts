@@ -22,6 +22,7 @@ import type {
   SessionEvent,
   StartOptions,
   StopEvent,
+  ToldEvent,
   ToolCall,
   TreeEvent,
   ViewMessageEvent,
@@ -142,6 +143,7 @@ export interface Events {
   stop: StopEvent;
   view_message: ViewMessageEvent;
   sent: SentEvent;
+  told: ToldEvent;
 }
 
 /** Where the loop reads and writes, for a test that drives it itself. */
@@ -201,6 +203,11 @@ export interface Plugin {
       app gave the plugin within the last 30 seconds. What came of it
       arrives at `on("sent", handler)`. */
   send(answers: string, session: string, text: string): void;
+  /** Tells a session the plugin heard from a line, unasked, which only a
+      plugin whose manifest says `tells = "heard"` may. Answers with the
+      line's id, which is the one given or one of the plugin's own; what
+      came of it arrives at `on("told", handler)` under that id. */
+  tell(session: string, text: string, id?: string): string;
   /** Puts the plugin's one mark on a session's row, in place of the last
       one, or takes it away when the mark is null. */
   mark(project: string, session: string, mark: Mark | null): void;
@@ -225,6 +232,9 @@ const URL_MAX = 2048;
 /** The longest prompt a start carries, and line a send does, in bytes. */
 const PROMPT_MAX = 8 * 1024;
 const TEXT_MAX = 4 * 1024;
+
+/** The longest id a tell names, in characters. */
+const TELL_ID_MAX = 128;
 
 /** The longest ref, agent title and notification target, in bytes. */
 const TAG_MAX = 256;
@@ -410,6 +420,7 @@ class Builder implements Plugin {
       finishes late sends nothing. */
   readonly #looks = new Map<string, number>();
   #look = 0;
+  #tells = 0;
   #output: Writable | null = null;
   #stop: (() => void) | null = null;
 
@@ -635,6 +646,21 @@ class Builder implements Plugin {
     this.#write({ type: "send", answers, session, text });
   }
 
+  tell(session: string, text: string, id?: string): string {
+    if (bytes(text) > TEXT_MAX) {
+      throw new Error(`a line told is ${TEXT_MAX} bytes at most`);
+    }
+    if (command(text)) {
+      throw new Error("a line told may not begin with / or !");
+    }
+    const named = id ?? `tell-${++this.#tells}`;
+    if (named === "" || named.length > TELL_ID_MAX) {
+      throw new Error(`a tell's id is 1 to ${TELL_ID_MAX} characters`);
+    }
+    this.#write({ type: "tell", id: named, session, text });
+    return named;
+  }
+
   mark(project: string, session: string, mark: Mark | null): void {
     if (mark === null) {
       this.#write({ type: "mark", project, session, icon: null });
@@ -735,6 +761,7 @@ class Builder implements Plugin {
       case "tree":
       case "view_message":
       case "sent":
+      case "told":
         this.#emit(message.type, message);
         return;
       case "stop":

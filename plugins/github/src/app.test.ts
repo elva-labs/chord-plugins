@@ -7,6 +7,7 @@ import {
   factsOf,
   headerOf,
   heardOf,
+  instructionsOf,
   keyOfReviewRow,
   keyOfRow,
   markOf,
@@ -18,7 +19,9 @@ import {
   rowsOf,
   sessionOf,
   timeOf,
+  UNWATCH,
   VIEW,
+  WATCH,
   type Line,
   type View,
 } from "./app.js";
@@ -26,11 +29,14 @@ import { pull } from "./fake.test-helper.js";
 import type { Check, Pull } from "./pulls.js";
 import type { Asked } from "./requests.js";
 import {
+  endEyeOf,
+  eyeOf,
   readyToMerge,
   stateOf,
   summaryOf,
   tallyOf,
   worst,
+  worstEye,
 } from "./standing.js";
 
 const NOW = Date.parse("2026-11-20T10:30:00Z");
@@ -41,7 +47,7 @@ const running = (name: string): Check => ({ name, bucket: "pending" });
 const skipped = (name: string): Check => ({ name, bucket: "skipping" });
 
 function review(who: string, state: string, at = NOW): Pull["reviews"][number] {
-  return { login: who.toLowerCase(), who, state, at };
+  return { login: who, state, at, comments: 0, bot: false };
 }
 
 function line(over: Partial<Pull> = {}, more: Partial<Line> = {}): Line {
@@ -136,7 +142,10 @@ it("draws a row for each pull request, with its number, title, branch and state"
       label: "#42 Retry the upload",
       detail: "retry-upload · a check failed",
       state: "failed",
-      actions: [{ id: OPEN, label: "Open on GitHub" }],
+      actions: [
+        { id: OPEN, label: "Open on GitHub" },
+        expect.objectContaining({ id: WATCH, label: "Watch" }),
+      ],
       default: OPEN,
       facts: [
         { label: "CI / lint", text: "failed · 1 passed", state: "failed" },
@@ -148,7 +157,10 @@ it("draws a row for each pull request, with its number, title, branch and state"
       label: "#7 Bump the SDK",
       detail: "bump-sdk · draft",
       state: "ok",
-      actions: [{ id: OPEN, label: "Open on GitHub" }],
+      actions: [
+        { id: OPEN, label: "Open on GitHub" },
+        expect.objectContaining({ id: WATCH }),
+      ],
       default: OPEN,
       facts: [
         { label: "No conflicts", text: null, state: null },
@@ -156,6 +168,78 @@ it("draws a row for each pull request, with its number, title, branch and state"
       ],
     },
   ]);
+});
+
+it("offers to watch an open pull request, asking for instructions in a dialog of its own words", () => {
+  const [open, merged] = rowsOf(
+    view([line(), line({ number: 7, state: "MERGED" })]),
+  );
+
+  expect(open?.actions?.at(-1)).toEqual({
+    id: WATCH,
+    label: "Watch",
+    title: "Watch #42",
+    run: "Watch",
+    help: "This session is told in its conversation when checks finish, a review or comment comes, it conflicts with main, or it is merged or closed. The watch ends when it is merged or closed.",
+    input: [
+      {
+        id: "instructions",
+        label: "Instructions sent with each notice (optional)",
+        kind: "text",
+        placeholder: "Leave empty to be told only",
+      },
+    ],
+  });
+  expect(merged?.actions?.map((action) => action.id)).toEqual([OPEN]);
+  expect(instructionsOf({ instructions: "  Fix failing checks. " })).toBe(
+    "Fix failing checks.",
+  );
+  expect(instructionsOf({ instructions: "  " })).toBeNull();
+  expect(instructionsOf({})).toBeNull();
+});
+
+it("says a watched row is watched, since when and with what instructions, and offers Stop watching", () => {
+  const since = Date.parse("2026-11-20T10:42:00Z");
+  const [byUser, byAgent] = rowsOf(
+    view([
+      line(
+        { checks: [running("test"), pass("lint")] },
+        {
+          watch: {
+            since,
+            by: "user",
+            instructions: "Fix failing checks.",
+          },
+        },
+      ),
+      line(
+        { number: 45, head: "fix-cache-test" },
+        { watch: { since, by: "agent", instructions: null } },
+      ),
+    ]),
+  );
+
+  expect(byUser?.detail).toBe("retry-upload · watching · checks running");
+  expect(byUser?.actions?.map((action) => action.id)).toEqual([OPEN, UNWATCH]);
+  expect(byUser?.actions?.at(-1)).toEqual({
+    id: UNWATCH,
+    label: "Stop watching",
+  });
+  expect(byUser?.facts?.slice(0, 3)).toEqual([
+    {
+      label: "Watching",
+      text: `since ${timeOf(since)}, until it is merged or closed`,
+      state: "busy",
+    },
+    { label: "Instructions", text: "Fix failing checks." },
+    { label: "1 check running", text: "1 passed", state: "busy" },
+  ]);
+  expect(byAgent?.facts?.[0]).toEqual({
+    label: "Watching",
+    text: `since ${timeOf(since)}, started by the agent`,
+    state: "ok",
+  });
+  expect(byAgent?.facts?.[1]?.label).not.toBe("Instructions");
 });
 
 it("names the repository on each row when the rows come from more than one", () => {
@@ -188,6 +272,7 @@ it("offers Merge only where it can merge, and asks first, naming the method", ()
         },
       ],
     },
+    expect.objectContaining({ id: WATCH }),
   ]);
   expect(confirmed({ sure: "yes" })).toBe(true);
   expect(confirmed({ sure: "no" })).toBe(false);
@@ -581,4 +666,67 @@ it("says gh is not signed in with the command to run, and nothing when it has wh
   expect(rowsOf(fine)).toEqual([]);
   expect(detailOf(fine)).toBeNull();
   expect(headerOf(fine)).toEqual([]);
+});
+
+it("marks a watched pull request with the eye and a word for how it stands, and a watch that ended with how", () => {
+  const word = (over: Partial<Pull>) => {
+    const eye = eyeOf(pull(over));
+    return [eye.word, eye.state, eye.label];
+  };
+  expect(word({ checks: [fail("test"), running("lint")] })).toEqual([
+    "check failed",
+    "failed",
+    "Watching #42: a check failed, test",
+  ]);
+  expect(word({ reviews: [review("mlind", "CHANGES_REQUESTED")] })).toEqual([
+    "changes asked",
+    "failed",
+    "Watching #42: changes requested",
+  ]);
+  expect(word({ mergeable: "CONFLICTING", mergeState: "DIRTY" })).toEqual([
+    "conflicts",
+    "failed",
+    "Watching #42: conflicts with main",
+  ]);
+  expect(word({ checks: [running("test")], asked: ["mlind"] })).toEqual([
+    "checks running",
+    "busy",
+    "Watching #42: checks running",
+  ]);
+  expect(word({ asked: ["mlind"] })).toEqual([
+    "review asked",
+    "waiting",
+    "Watching #42: review asked",
+  ]);
+  expect(
+    word({ checks: [pass("test")], reviews: [review("Maria", "APPROVED")] }),
+  ).toEqual(["ready to merge", "ok", "Watching #42: ready to merge"]);
+
+  expect(markOf(eyeOf(pull({ checks: [running("test")] })))).toEqual({
+    icon: "watch",
+    word: "checks running",
+    state: "busy",
+    label: "Watching #42: checks running",
+  });
+  expect(
+    worstEye([
+      eyeOf(pull({ checks: [running("test")] })),
+      eyeOf(pull({ number: 7, mergeable: "CONFLICTING" })),
+    ])?.label,
+  ).toBe("Watching #7: conflicts with main");
+  expect(worstEye([])).toBeNull();
+  expect(
+    markOf(endEyeOf({ number: 42, kind: "merged", base: "main" })),
+  ).toEqual({
+    icon: "check",
+    word: "merged",
+    state: "ok",
+    label: "#42 merged into main",
+  });
+  expect(markOf(endEyeOf({ number: 42, kind: "closed", base: "" }))).toEqual({
+    icon: "pull-request",
+    word: "closed",
+    state: null,
+    label: "#42 closed",
+  });
 });
