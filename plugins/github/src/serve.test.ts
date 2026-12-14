@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { answer, node, search } from "./fake.test-helper.js";
 import { serve } from "./serve.js";
 import { HOME } from "./store.js";
@@ -547,7 +547,7 @@ it("watches a pull request for the agent's session through its tool, tells the s
     pr: { host: "github.com", owner: "orbit", name: "api", number: 42 },
   });
   expect((await app.find((line) => line.id === "c9")).line.error).toBe(
-    "pr is the pull request's number, owner/repo#number or address.",
+    "pr is the pull request's number, owner/repo#number, host/owner/repo#number or address.",
   );
 
   tool("c1", { instructions: "Fix failing checks." });
@@ -604,15 +604,18 @@ it("watches a pull request for the agent's session through its tool, tells the s
     session: "s1",
   });
 
-  const kept = JSON.parse(
-    await readFile(
-      join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
-      "utf8",
-    ),
-  );
-  expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
-    by: "agent",
-    instructions: "Fix failing checks.",
+  // The watches are written behind the lines the app is sent.
+  await vi.waitFor(async () => {
+    const kept = JSON.parse(
+      await readFile(
+        join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
+        "utf8",
+      ),
+    );
+    expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
+      by: "agent",
+      instructions: "Fix failing checks.",
+    });
   });
 
   tool("c2", { stop: true });
@@ -695,6 +698,108 @@ it("watches a pull request from its row with the instructions asked, and stops f
   expect(
     unwatched.line.rows[0].actions.map((one: { id: string }) => one.id),
   ).toContain("watch");
+
+  app.send({ type: "stop" });
+  await done;
+});
+
+it("watches a short form on the host of the session's checkout, else gh's only one, else github.com", async () => {
+  const ghe = "ghe.corp.example";
+  const checkout = join(dir, "checkout");
+  const bare = join(dir, "bare");
+  await mkdir(bare);
+  execFileSync("git", ["init", "-q", checkout]);
+  execFileSync("git", [
+    "-C",
+    checkout,
+    "remote",
+    "add",
+    "origin",
+    `git@${ghe}:orbit/api.git`,
+  ]);
+  await answers([{ name: "lint" }]);
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  await app.find(() => true);
+
+  /** Has a session in a folder watch a pull request by this `pr`, and
+      answers with what the tool said. */
+  const watch = async (session: string, cwd: string, pr: string | number) => {
+    app.send({
+      type: "session",
+      event: "started",
+      id: session,
+      project: PROJECT,
+      cwd,
+      worktree: false,
+    });
+    const id = `c-${session}`;
+    app.send({
+      type: "tool",
+      id,
+      name: "watch",
+      arguments: { pr },
+      project: PROJECT,
+      session,
+    });
+    return (await app.find((line) => line.id === id)).line;
+  };
+
+  expect((await watch("s1", checkout, "orbit/api#42")).content).toContain(
+    `Watching #42 in ${ghe}/orbit/api.`,
+  );
+  expect((await watch("s2", checkout, 42)).content).toContain(
+    `Watching #42 in ${ghe}/orbit/api.`,
+  );
+  expect((await watch("s3", bare, "orbit/api#42")).content).toContain(
+    "Watching #42 in orbit/api.",
+  );
+
+  app.send({ type: "stop" });
+  await done;
+});
+
+it("watches a short form on the only host gh is signed in to when the folder is no checkout", async () => {
+  await writeFile(join(dir, "auth.json"), '{"hosts":{"ghe.corp.example":[]}}');
+  await answers([{ name: "lint" }]);
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  await app.find(() => true);
+  app.send({
+    type: "tool",
+    id: "c1",
+    name: "watch",
+    arguments: { pr: "orbit/api#42" },
+    project: PROJECT,
+    session: "s1",
+  });
+
+  expect((await app.find((line) => line.id === "c1")).line.content).toContain(
+    "Watching #42 in ghe.corp.example/orbit/api.",
+  );
+  expect(await calls()).toContain("api ghe.corp.example");
+
+  app.send({ type: "stop" });
+  await done;
+});
+
+it("says which host was looked on for a pull request that is not there", async () => {
+  await writeFile(join(dir, "answer.json"), answer({ numbers: [null] }));
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  await app.find(() => true);
+  app.send({
+    type: "tool",
+    id: "c1",
+    name: "watch",
+    arguments: { pr: "orbit/api#42" },
+    project: PROJECT,
+    session: "s1",
+  });
+
+  expect((await app.find((line) => line.id === "c1")).line.error).toBe(
+    "Could not watch #42 in orbit/api: github.com has no such pull request. Nothing is watched. It was looked for on github.com; name another as host/owner/repo#42 or by its address.",
+  );
 
   app.send({ type: "stop" });
   await done;

@@ -135,6 +135,13 @@ export function obvious(host: string): boolean {
 
 const NOTHING: View = { lines: [], trouble: null, need: null };
 
+/** A pull request named without its host: by owner/repo#number, or, when
+    `repo` is null, by a number the session has none of. */
+interface Unplaced {
+  number: number;
+  repo: { owner: string; name: string } | null;
+}
+
 export class Watch {
   readonly #gh: Gh;
   readonly #remotes: Remotes;
@@ -228,7 +235,7 @@ export class Watch {
 
   /**
    * Starts a session's watch on a pull request: the one `pr` names, by
-   * its number among the session's, as owner/repo#number or by its
+   * its number, as owner/repo#number, host/owner/repo#number or by its
    * address, or the session's only open one. A watch the session has
    * already is given the new instructions. The pull request is claimed
    * for the session when no other has it, and read at once.
@@ -240,9 +247,12 @@ export class Watch {
     instructions: string | null,
     by: By,
   ): Promise<PullRef> {
-    const ref = this.#resolve(id, pr);
+    const named = this.#resolve(id, pr);
+    const chosen = "host" in named ? null : await this.#placed(id, named);
+    const ref = chosen ?? (named as PullRef);
     const key = pullKey(ref);
-    const known = this.#pulls.get(key) ?? (await this.#look(ref));
+    const known =
+      this.#pulls.get(key) ?? (await this.#look(ref, chosen !== null));
     if (known.state !== "OPEN") {
       const what = known.state === "MERGED" ? "merged" : "closed";
       throw new Error(
@@ -260,12 +270,18 @@ export class Watch {
   }
 
   /** Reads a pull request not read yet, so a watch starts only on one
-      GitHub has: otherwise what gh said is the refusal. */
-  async #look(ref: PullRef): Promise<Pull> {
+      GitHub has: otherwise what gh said is the refusal. When the plugin
+      chose the host, the refusal says which and how to name another. */
+  async #look(ref: PullRef, chosen: boolean): Promise<Pull> {
     const tag = `#${ref.number} in ${repoOf(ref)}`;
     const refused = (why: string): Error => {
       const said = /[.!?]$/.test(why.trim()) ? why.trim() : `${why.trim()}.`;
-      return new Error(`Could not watch ${tag}: ${said} Nothing is watched.`);
+      const where = chosen
+        ? ` It was looked for on ${ref.host}; name another as host/owner/repo#${ref.number} or by its address.`
+        : "";
+      return new Error(
+        `Could not watch ${tag}: ${said} Nothing is watched.${where}`,
+      );
     };
     let answer: Awaited<ReturnType<typeof readRepo>>;
     try {
@@ -318,7 +334,12 @@ export class Watch {
       }
       [key, { ref }] = only;
     } else {
-      ref = this.#resolve(id, pr, true);
+      const named = this.#resolve(id, pr, true);
+      // Only what is watched can be stopped, so no checkout is asked.
+      ref =
+        "host" in named
+          ? named
+          : { host: "github.com", ...named.repo!, number: named.number };
       key = pullKey(ref);
     }
     this.unwatch(id, key);
@@ -338,8 +359,9 @@ export class Watch {
     return id !== null && key !== null && this.#watches.of(id, key) !== null;
   }
 
-  /** The pull request a tool's `pr` names for a session. */
-  #resolve(id: string, pr: unknown, watched = false): PullRef {
+  /** The pull request a tool's `pr` names for a session, without its host
+      when neither `pr` nor the session's pull requests say it. */
+  #resolve(id: string, pr: unknown, watched = false): PullRef | Unplaced {
     const lines = this.viewOf(id).lines.map((line) => line.pull);
     const mine: PullRef[] = watched
       ? this.#watches.watched(id).map(([, kept]) => kept.ref)
@@ -367,12 +389,13 @@ export class Watch {
       const [only] = found;
       if (only !== undefined && found.length === 1) return only;
       if (only === undefined) {
+        if (!watched) return { number: n, repo: null };
         throw new Error(
           `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
         );
       }
       throw new Error(
-        `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n}.`,
+        `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n} or host/owner/repo#${n}.`,
       );
     }
     const address = pullOfUrl(text);
@@ -383,19 +406,52 @@ export class Watch {
       );
     if (short !== null) {
       const [, host, owner = "", name = "", n = "0"] = short;
-      const ref = { host: "github.com", owner, name, number: Number(n) };
-      if (host !== undefined) return { ...ref, host: host.toLowerCase() };
+      const number = Number(n);
+      if (host !== undefined) {
+        return { host: host.toLowerCase(), owner, name, number };
+      }
       // A repository the session's pull requests are in names its host.
       const same = mine.find(
         (one) =>
           one.owner.toLowerCase() === owner.toLowerCase() &&
           one.name.toLowerCase() === name.toLowerCase(),
       );
-      return same === undefined ? ref : { ...ref, host: same.host };
+      return same === undefined
+        ? { repo: { owner, name }, number }
+        : { host: same.host, owner, name, number };
     }
     throw new Error(
-      `${text} names no pull request. Give its number, owner/repo#number or its address.`,
+      `${text} names no pull request. Give its number, owner/repo#number, host/owner/repo#number or its address.`,
     );
+  }
+
+  /**
+   * Where a pull request named without its host is. owner/repo#number is on
+   * the host of the session's checkout, else the only host gh is signed in
+   * to, else github.com. A number alone is in the checkout's base
+   * repository, the one its pull requests are opened in.
+   */
+  async #placed(id: string, named: Unplaced): Promise<PullRef> {
+    const { number, repo } = named;
+    const cwd = this.#sessions.get(id)?.cwd;
+    const place = cwd === undefined ? null : await this.#place(cwd);
+    if (repo === null) {
+      if (place !== null) return { ...place.base, number };
+      throw new Error(
+        `This session has no #${number}, and its folder names no repository. Name it as owner/repo#${number}, host/owner/repo#${number} or by its address.`,
+      );
+    }
+    if (place !== null) {
+      const key = repoKey({ host: "", ...repo });
+      const remote = place.remotes.find(
+        (one) => repoKey({ ...one, host: "" }) === key,
+      );
+      return { host: (remote ?? place.base).host, ...repo, number };
+    }
+    const signed = await this.#signedIn(this.#clock.now());
+    const [only] = signed;
+    const host = only !== undefined && signed.size === 1 ? only : "github.com";
+    return { host, ...repo, number };
   }
 
   /** Looks for gh and a sign-in: one `gh auth status`, which is also what
@@ -810,12 +866,17 @@ export class Watch {
       if (!session.worktree || session.branch === null) continue;
       if (!this.#places.has(session.cwd)) folders.add(session.cwd);
     }
-    await Promise.all(
-      [...folders].map(async (cwd) => {
-        const listing = await this.#remotes(cwd).catch(() => "");
-        this.#places.set(cwd, placeOf(listing));
-      }),
-    );
+    await Promise.all([...folders].map((cwd) => this.#place(cwd)));
+  }
+
+  /** The repository a folder is a checkout of, read once. */
+  async #place(cwd: string): Promise<Place | null> {
+    let place = this.#places.get(cwd);
+    if (place === undefined) {
+      place = placeOf(await this.#remotes(cwd).catch(() => ""));
+      this.#places.set(cwd, place);
+    }
+    return place;
   }
 
   /**

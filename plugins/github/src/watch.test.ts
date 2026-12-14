@@ -1008,7 +1008,7 @@ it("finds the pull request the agent names by number, owner/repo#number or addre
   await expect(
     at.watch.watchPull("ada", PROJECT, 7, null, "agent"),
   ).rejects.toThrow(
-    "This session has no #7. Name it as owner/repo#7 or by its address.",
+    "Could not watch #7 in orbit/api: github.com has no such pull request. Nothing is watched. It was looked for on github.com; name another as host/owner/repo#7 or by its address.",
   );
   await expect(
     at.watch.watchPull("ada", PROJECT, "the green one", null, "agent"),
@@ -1099,7 +1099,7 @@ it("reads a pull request it has not read before watching it, and refuses with wh
   await expect(
     at.watch.watchPull("ada", PROJECT, "orbit/gone#1", null, "agent"),
   ).rejects.toThrow(
-    "Could not watch #1 in orbit/gone: gh said Could not resolve to a Repository with the name 'orbit/gone'. Nothing is watched.",
+    "Could not watch #1 in orbit/gone: gh said Could not resolve to a Repository with the name 'orbit/gone'. Nothing is watched. It was looked for on github.com; name another as host/owner/repo#1 or by its address.",
   );
   expect(at.gh.calls.length - before).toBe(2);
   expect(at.watch.watchOf("ada", "github.com/orbit/api#404")).toBe(false);
@@ -1341,6 +1341,102 @@ it("reads and tells a watched pull request of a session that is not running, and
   ]);
   expect(clock.next).toBe(clock.now() + WATCHED_MS);
   watch.stop();
+});
+
+const INFRA = { number: 9, repo: GHE };
+const AT_GHE = "remote.origin.url git@ghe.corp.example:platform/infra.git\n";
+
+/** The hosts a watch's reads asked, in order. */
+const asked = (at: ReturnType<typeof watching>) =>
+  at.reads().map((call) => call.where.host);
+
+/** A watch of "ada"'s session, which has made no pull request. */
+async function fresh(hub: Hub, listing: string) {
+  const at = watching(hub, listing);
+  await tell(at, session({ id: "ada" }));
+  return at;
+}
+
+const watchIt = (at: ReturnType<typeof watching>, pr: unknown) =>
+  at.watch.watchPull("ada", PROJECT, pr, null, "agent");
+
+it("takes a short form to be on the host of the session's pull requests in that repository before its checkout's", async () => {
+  const hub = new Hub([INFRA, { number: 10, repo: GHE }]);
+  const at = await fresh(hub, "remote.origin.url git@github.com:orbit/api.git");
+  await at.watch.heard(
+    created("ada", "https://ghe.corp.example/platform/infra/pull/9"),
+  );
+
+  expect(await watchIt(at, "platform/infra#10")).toMatchObject({
+    host: GHE.host,
+  });
+});
+
+it("takes a short form to be on the host of the session's checkout, reading its remotes when they are not read yet", async () => {
+  const at = await fresh(new Hub([INFRA]), AT_GHE);
+  expect(at.looked).toEqual([]);
+
+  expect(await watchIt(at, "platform/infra#9")).toEqual({
+    ...GHE,
+    number: 9,
+  });
+  expect(at.looked).toEqual([PROJECT]);
+  expect(at.gh.calls.filter((call) => call.args[0] === "auth")).toEqual([]);
+});
+
+it("takes a plain number the session does not have to be in its checkout's repository, the base one of a fork", async () => {
+  const at = await fresh(
+    new Hub([INFRA]),
+    "remote.origin.url git@ghe.corp.example:ada/infra.git\nremote.upstream.url git@ghe.corp.example:platform/infra.git\n",
+  );
+
+  expect(await watchIt(at, "#9")).toEqual({ ...GHE, number: 9 });
+});
+
+it("takes a short form in a folder with no checkout to be on the only host gh is signed in to", async () => {
+  const hub = new Hub([INFRA]);
+  hub.hosts = [GHE.host];
+  const at = await fresh(hub, "");
+
+  expect(await watchIt(at, "platform/infra#9")).toMatchObject({
+    host: GHE.host,
+  });
+  await expect(watchIt(at, 7)).rejects.toThrow(
+    "This session has no #7, and its folder names no repository. Name it as owner/repo#7, host/owner/repo#7 or by its address.",
+  );
+});
+
+it("takes a short form to be on github.com when neither the checkout nor gh's one host says", async () => {
+  const hub = new Hub([{ number: 42 }]);
+  hub.hosts = ["github.com", GHE.host];
+  const at = await fresh(hub, "");
+
+  expect(await watchIt(at, "orbit/api#42")).toMatchObject({
+    host: "github.com",
+  });
+});
+
+it("refuses naming the host it looked on, and tries no other one gh is signed in to", async () => {
+  const hub = new Hub([{ number: 42 }]);
+  hub.hosts = ["github.com", GHE.host];
+  const at = await fresh(hub, AT_GHE);
+
+  await expect(watchIt(at, "orbit/api#42")).rejects.toThrow(
+    "Could not watch #42 in ghe.corp.example/orbit/api: ghe.corp.example has no such pull request. Nothing is watched. It was looked for on ghe.corp.example; name another as host/owner/repo#42 or by its address.",
+  );
+  expect(asked(at)).toEqual([GHE.host]);
+  expect(await watchIt(at, "github.com/orbit/api#42")).toMatchObject({
+    host: "github.com",
+  });
+});
+
+it("stops a watch by a short form on whatever host is watched", async () => {
+  const at = await fresh(new Hub([INFRA]), "");
+  await watchIt(at, "ghe.corp.example/platform/infra#9");
+
+  expect(at.watch.unwatchPull("ada", "platform/infra#9")).toMatchObject({
+    host: GHE.host,
+  });
 });
 
 it("sends the tally of the open pull requests a session does not watch along with the eye of one it does", async () => {

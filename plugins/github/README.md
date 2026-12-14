@@ -79,13 +79,21 @@ reads the rest with `gh` and does what it was asked to; the plugin only
 tells. Falling behind the base is not told.
 
 - **The agent** starts one with the `watch` tool (`github_watch`), giving
-  `pr` as a number, `owner/repo#number` or an address, or nothing for the
-  session's only open pull request, and the `instructions` the prompter
-  gave. `stop: true` ends it. A call without a session is refused, and
+  `pr` as a number, `owner/repo#number`, `host/owner/repo#number` or an
+  address, or nothing for the session's only open pull request, and the
+  `instructions` the prompter gave. `stop: true` ends it. A call without a session is refused, and
   so is a pull request GitHub does not have, with what `gh` said.
 - **You** start one with Watch on the pull request's row, which asks for
   instructions, or none. A watched row says watching, opens to since when
   and the instructions kept, and offers Stop watching instead.
+
+`host/owner/repo#number` and the address name the host outright. Without
+one, `owner/repo#number` is on the host of a pull request the session has
+in that repository, else the host of the session's checkout, else the only
+host `gh` is signed in to, else github.com. Only that host is asked, and the
+refusal names it. A number the session has no pull request for is in the
+repository of its checkout, the base one in a fork. Stopping a watch goes by
+what is watched.
 
 Each notice names the pull request by number and repository and nothing
 written on GitHub: people by their login, never the name on their
@@ -286,7 +294,8 @@ agent is `watch`.
 
 - A remote through an SSH alias of your own, such as `git@work:orbit/api`,
   names a host GitHub does not know, so a worktree session on it gets no
-  pull request by its branch. Claims from `gh pr create` work as usual.
+  pull request by its branch. Claims from `gh pr create` work as usual. A
+  short form given to `watch` there needs its host.
 - Only the first 100 checks of a pull request are read. When there are
   more, GitHub's overall state for all of them stands in for the rest, as
   one more check that failed or is running, so a failure past the first 100
