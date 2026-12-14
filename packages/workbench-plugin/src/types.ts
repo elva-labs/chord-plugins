@@ -216,11 +216,13 @@ export type AppMessage =
   | ({ type: "action" } & ActionCall)
   | ({ type: "pick" } & PickCall);
 
-/** A tool as the greeting declares it. */
+/** A tool as the greeting declares it. `readOnly` is there only for a
+    tool that changes nothing; a Chord that does not know it passes over it. */
 export interface DeclaredTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  readOnly?: true;
 }
 
 /** A section as the greeting declares it. */

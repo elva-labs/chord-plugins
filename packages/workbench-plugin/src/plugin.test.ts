@@ -105,6 +105,30 @@ it("greets with its tools and its sections before anything else", async () => {
   await running;
 });
 
+it("greets with readOnly only for a tool that says it only reads", async () => {
+  const { input, output, line } = streams();
+  const p = plugin({ name: "github", version: "0.2.0" });
+  p.tool("watch", { description: "Watches.", readOnly: true }, () => "");
+  p.tool("merge", { description: "Merges.", readOnly: false }, () => "");
+  p.tool("close", { description: "Closes." }, () => "");
+  const running = p.run({ input, output });
+
+  const hello = (await line(0)) as { tools: Array<Record<string, unknown>> };
+  const none = { type: "object", properties: {} };
+  expect(hello.tools).toEqual([
+    {
+      name: "watch",
+      description: "Watches.",
+      inputSchema: none,
+      readOnly: true,
+    },
+    { name: "merge", description: "Merges.", inputSchema: none },
+    { name: "close", description: "Closes.", inputSchema: none },
+  ]);
+  input.end();
+  await running;
+});
+
 it("answers a tool call with what the handler returned", async () => {
   const { input, output, line, send } = streams();
   const seen: Array<[unknown, unknown]> = [];

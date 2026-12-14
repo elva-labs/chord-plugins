@@ -209,9 +209,10 @@ export class Watch {
     if (this.#watches.keys().size > 0) this.#soon();
   }
 
-  /** Resolves once the watches' writes on their way are done. */
-  written(): Promise<void> {
-    return this.#watches.written();
+  /** Resolves once the claims' and the watches' writes on their way are
+      done. */
+  async written(): Promise<void> {
+    await Promise.all([this.#store.written(), this.#watches.written()]);
   }
 
   /** The app is there: what the watches kept and did not tell yet is

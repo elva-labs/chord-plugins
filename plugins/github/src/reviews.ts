@@ -143,6 +143,11 @@ export class Reviews {
     this.#kept = new Map(newest.slice(0, MAX_REVIEWS));
   }
 
+  /** Resolves once the writes on their way are done. */
+  async written(): Promise<void> {
+    await this.#queue;
+  }
+
   /** Writes the records, after any write already on its way. */
   save(): Promise<void> {
     const reviews = Object.fromEntries(

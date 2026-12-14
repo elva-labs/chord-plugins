@@ -82,7 +82,10 @@ tells. Falling behind the base is not told.
   `pr` as a number, `owner/repo#number`, `host/owner/repo#number` or an
   address, or nothing for the session's only open pull request, and the
   `instructions` the prompter gave. `stop: true` ends it. A call without a session is refused, and
-  so is a pull request GitHub does not have, with what `gh` said.
+  so is a pull request GitHub does not have, with what `gh` said. The tool
+  says it only reads, starting and stopping alike, as it changes nothing
+  on GitHub or in the checkout, so Chord runs it without asking in plan
+  mode and in a session that reads only.
 - **You** start one with Watch on the pull request's row, which asks for
   instructions, or none. A watched row says watching, opens to since when
   and the instructions kept, and offers Stop watching instead.

@@ -499,9 +499,12 @@ it("watches a pull request for the agent's session through its tool, tells the s
   const app = streams();
   const done = serve({ input: app.input, output: app.output });
   const hello = await app.find(() => true);
-  expect(hello.line.tools.map((tool: { name: string }) => tool.name)).toEqual([
-    "watch",
-  ]);
+  expect(
+    hello.line.tools.map((tool: { name: string; readOnly?: boolean }) => [
+      tool.name,
+      tool.readOnly,
+    ]),
+  ).toEqual([["watch", true]]);
   app.send({ type: "hello", app: "test", projects: [] });
   app.send({
     type: "session",

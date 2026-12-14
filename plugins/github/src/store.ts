@@ -160,6 +160,11 @@ export class Store {
     this.#sessions = new Map(newest.slice(0, MAX_SESSIONS));
   }
 
+  /** Resolves once the writes on their way are done. */
+  async written(): Promise<void> {
+    await this.#queue;
+  }
+
   /** Writes the claims, after any write already on its way. */
   save(): Promise<void> {
     const text = `${JSON.stringify(

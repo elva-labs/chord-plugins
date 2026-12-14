@@ -51,10 +51,14 @@ p.run();
 
 ## What the builder offers
 
-- `tool(name, { description, inputSchema }, handler)` registers a tool the
-  agent can call. What the handler returns is the call's content, a string
-  as it is and anything else as JSON. What it throws is the error the agent
-  reads.
+- `tool(name, { description, inputSchema, readOnly }, handler)` registers
+  a tool the agent can call. What the handler returns is the call's
+  content, a string as it is and anything else as JSON. What it throws is
+  the error the agent reads. `readOnly: true` says the tool changes
+  nothing. Chord takes that at its word and lists the tool as read-only, so
+  the agent runs it without being asked in plan mode and in a session that
+  reads only. Leave it out for a tool that changes anything. A Chord that
+  does not know the field ignores it.
 - `section(id, { title, actions, detail, folded, rows })` registers a
   section under the tree. The rows are computed for one project at a time,
   on every project that is open when the app greets the plugin, on every
