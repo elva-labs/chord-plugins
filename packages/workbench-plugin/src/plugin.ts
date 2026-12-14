@@ -37,10 +37,13 @@ export interface PluginOptions {
   view?: "wide" | "full";
 }
 
-/** What the agent is told about a tool. */
+/** What the agent is told about a tool. `readOnly` says the tool changes
+    nothing, which Chord takes at its word: the agent's harness may then run
+    it without asking, in plan mode and in a session that reads only too. */
 export interface ToolOptions {
   description: string;
   inputSchema?: Record<string, unknown>;
+  readOnly?: boolean;
 }
 
 /** The project a tool call is for, and the session that made it. */
@@ -445,6 +448,7 @@ class Builder implements Plugin {
         name,
         description: options.description,
         inputSchema: options.inputSchema ?? ANY_OBJECT,
+        ...(options.readOnly === true ? { readOnly: true as const } : {}),
       },
       handler,
     });
