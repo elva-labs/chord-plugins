@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { answer, node, search } from "./fake.test-helper.js";
 import { serve } from "./serve.js";
 import { HOME } from "./store.js";
@@ -598,15 +598,18 @@ it("watches a pull request for the agent's session through its tool, tells the s
     session: "s1",
   });
 
-  const kept = JSON.parse(
-    await readFile(
-      join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
-      "utf8",
-    ),
-  );
-  expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
-    by: "agent",
-    instructions: "Fix failing checks.",
+  // The watches are written behind the lines the app is sent.
+  await vi.waitFor(async () => {
+    const kept = JSON.parse(
+      await readFile(
+        join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
+        "utf8",
+      ),
+    );
+    expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
+      by: "agent",
+      instructions: "Fix failing checks.",
+    });
   });
 
   tool("c2", { stop: true });
