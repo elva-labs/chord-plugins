@@ -250,6 +250,12 @@ export class Offers {
     ]);
   }
 
+  /** Resolves once the reviews' and the choices' writes on their way are
+      done. */
+  async written(): Promise<void> {
+    await Promise.all([this.#reviews.written(), this.#chosen.written()]);
+  }
+
   /** Stops the timer. */
   stop(): void {
     this.schedule.stop();

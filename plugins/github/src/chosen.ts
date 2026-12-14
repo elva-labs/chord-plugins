@@ -103,6 +103,11 @@ export class Chosen {
     this.#projects = pruned(this.#projects, now);
   }
 
+  /** Resolves once the writes on their way are done. */
+  async written(): Promise<void> {
+    await this.#queue;
+  }
+
   /** Writes the choices, after any write already on its way. */
   save(): Promise<void> {
     const text = `${JSON.stringify(

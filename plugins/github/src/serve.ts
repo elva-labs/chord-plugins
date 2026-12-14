@@ -290,5 +290,5 @@ export async function serve(options: RunOptions = {}): Promise<void> {
 
   await Promise.all([watch.start(), offers.start()]);
   await p.run(options);
-  await watch.written();
+  await Promise.all([watch.written(), offers.written()]);
 }
