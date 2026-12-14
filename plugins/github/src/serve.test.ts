@@ -560,7 +560,13 @@ it("watches a pull request for the agent's session through its tool, tells the s
   const eye = await app.find(
     (line) => line.type === "mark" && line.icon === "watch",
   );
-  expect(eye.line).toMatchObject({ session: "s1", word: "ready to merge" });
+  expect(eye.line).toEqual({
+    type: "mark",
+    project: PROJECT,
+    session: "s1",
+    icon: "watch",
+    label: "Watching #42: ready to merge",
+  });
 
   await answers([{ name: "lint", conclusion: "FAILURE" }]);
   app.send({

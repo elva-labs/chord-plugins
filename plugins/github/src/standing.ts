@@ -158,12 +158,20 @@ export function tallyOf(pulls: Pull[]): Tally | null {
 
 /** The mark of a watched pull request, or of a watch that just ended: an
     eye while it is watched, a word for how it stands, the state that
-    tints it, and the long form hovering it says. */
+    tints it, and the long form hovering it says. Only the mark of a watch
+    that ended is drawn with its word and state; the eye of a watch is
+    drawn bare, and the word and state order the session's watches. */
 export interface Eye {
   icon: "watch" | "merged" | "closed";
   word: string;
   state: State | null;
   label: string;
+  /** How it stands, in the words the label gives after the number. */
+  long?: string;
+  number?: number;
+  /** The tally of the session's open pull requests it does not watch,
+      while the eye is a watch's. */
+  unwatched?: Tally | null;
 }
 
 /** How a watched open pull request stands, the worst first: a failed
@@ -177,6 +185,8 @@ export function eyeOf(pull: Pull): Eye {
     word,
     state,
     label: `Watching #${pull.number}: ${long}`,
+    long,
+    number: pull.number,
   });
   if (checks.failed.length > 0) {
     const [one, ...rest] = checks.failed;
@@ -209,6 +219,22 @@ export function worstEye(eyes: Eye[]): Eye | null {
     }
   }
   return found;
+}
+
+/** The mark of a session's watches: the worst of them, with a label that
+    names each, or counts them past three, and the tally of the open pull
+    requests it does not watch. Null for no watch. */
+export function watchOf(eyes: Eye[], unwatched: Tally | null): Eye | null {
+  const worst = worstEye(eyes);
+  if (worst === null) return null;
+  const named = (eye: Eye): string => `#${eye.number}: ${eye.long}`;
+  const label =
+    eyes.length === 1
+      ? worst.label
+      : eyes.length <= 3
+        ? `Watching ${eyes.map(named).join("; ")}`
+        : `Watching ${eyes.length} pull requests, the worst ${named(worst)}`;
+  return { ...worst, label, unwatched };
 }
 
 /** The mark of a watch that ended a moment ago. */

@@ -36,6 +36,7 @@ import {
   summaryOf,
   tallyOf,
   worst,
+  watchOf,
   worstEye,
 } from "./standing.js";
 
@@ -668,7 +669,7 @@ it("says gh is not signed in with the command to run, and nothing when it has wh
   expect(headerOf(fine)).toEqual([]);
 });
 
-it("marks a watched pull request with the eye and a word for how it stands, and a watch that ended with how", () => {
+it("marks a watched pull request with the bare eye, quiet whatever its state, and a watch that ended with how", () => {
   const word = (over: Partial<Pull>) => {
     const eye = eyeOf(pull(over));
     return [eye.word, eye.state, eye.label];
@@ -702,19 +703,8 @@ it("marks a watched pull request with the eye and a word for how it stands, and 
     word({ checks: [pass("test")], reviews: [review("Maria", "APPROVED")] }),
   ).toEqual(["ready to merge", "ok", "Watching #42: ready to merge"]);
 
-  expect(markOf(eyeOf(pull({ checks: [running("test")] })))).toEqual({
-    icon: "watch",
-    word: "checks running",
-    state: "busy",
-    label: "Watching #42: checks running",
-  });
-  expect(
-    worstEye([
-      eyeOf(pull({ checks: [running("test")] })),
-      eyeOf(pull({ number: 7, mergeable: "CONFLICTING" })),
-    ])?.label,
-  ).toBe("Watching #7: conflicts with main");
   expect(worstEye([])).toBeNull();
+  expect(watchOf([], null)).toBeNull();
   expect(
     markOf(endEyeOf({ number: 42, kind: "merged", base: "main" })),
   ).toEqual({
@@ -728,5 +718,75 @@ it("marks a watched pull request with the eye and a word for how it stands, and 
     word: "closed",
     state: null,
     label: "#42 closed",
+  });
+});
+
+it("draws the eye of a watch with no word, count or state, and says how it stands on hover", () => {
+  const states: Partial<Pull>[] = [
+    { checks: [fail("test")] },
+    { reviews: [review("mlind", "CHANGES_REQUESTED")] },
+    { mergeable: "CONFLICTING", mergeState: "DIRTY" },
+    { checks: [running("test")] },
+    { asked: ["mlind"] },
+    { checks: [pass("test")], reviews: [review("Maria", "APPROVED")] },
+    { draft: true },
+    {},
+  ];
+  for (const over of states) {
+    const mark = markOf(watchOf([eyeOf(pull(over))], null));
+    expect(Object.keys(mark ?? {}).sort()).toEqual(["icon", "label"]);
+    expect(mark?.icon).toBe("watch");
+    expect(mark?.label).toMatch(/^Watching #42: /);
+  }
+  expect(
+    markOf(watchOf([eyeOf(pull({ checks: [fail("test")] }))], null)),
+  ).toEqual({ icon: "watch", label: "Watching #42: a check failed, test" });
+});
+
+it("names each watched pull request on hover, and counts them past three", () => {
+  const mark = (pulls: Partial<Pull>[]) =>
+    markOf(
+      watchOf(
+        pulls.map((over) => eyeOf(pull(over))),
+        null,
+      ),
+    )?.label;
+  expect(
+    mark([
+      { checks: [running("test")] },
+      { number: 7, mergeable: "CONFLICTING" },
+    ]),
+  ).toBe("Watching #42: checks running; #7: conflicts with main");
+  expect(
+    mark([
+      { number: 1 },
+      { number: 2 },
+      { number: 3, mergeable: "CONFLICTING" },
+      { number: 4 },
+    ]),
+  ).toBe("Watching 4 pull requests, the worst #3: conflicts with main");
+});
+
+it("shows an unwatched pull request that failed as the ordinary mark, with the watch on hover, and keeps the quiet eye for the rest", () => {
+  const eyes = [eyeOf(pull({ checks: [running("test")] }))];
+  const failed = tallyOf([pull({ number: 7, checks: [fail("lint")] })]);
+  expect(markOf(watchOf(eyes, failed))).toEqual({
+    icon: "pull-request",
+    count: 1,
+    state: "failed",
+    label: "1 pull request, a failing check. Watching #42: checks running",
+  });
+  for (const over of [
+    { checks: [running("lint")] },
+    { asked: ["mlind"] },
+    {},
+  ]) {
+    expect(
+      markOf(watchOf(eyes, tallyOf([pull({ number: 7, ...over })]))),
+    ).toEqual({ icon: "watch", label: "Watching #42: checks running" });
+  }
+  expect(markOf(watchOf(eyes, null))).toEqual({
+    icon: "watch",
+    label: "Watching #42: checks running",
   });
 });
