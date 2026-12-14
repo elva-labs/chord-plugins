@@ -127,19 +127,14 @@ for ten minutes after its head moved, whether its session runs or not.
 
 ## The mark
 
-While a session watches a pull request, the mark is the eye alone: no word,
-no count and no state, so it is drawn in the row's quiet ink whatever the
-pull request's state is, since the session is the one told and the one
-acting. Hovering says it at length, "Watching #42: a check failed, test",
-and that text is what a screen reader gets. With several watched, it names
-each, or counts them past three and names the worst. A pull request the
-session owns and does not watch, with a failing check or changes requested,
-is the user's to see, so the mark is then the ordinary pull-request mark in
-failed, and hovering adds the watch. A watch that ended shows merged, with a
-tick, or closed, with its word, for ten minutes. The row in the fold keeps
-its full state, colours and words.
+A session that watches a pull request has no mark, whatever state its pull
+requests are in and after a watch ends, since the session is the one told
+and the one acting. A pull request the session owns and does not watch,
+with a failing check or changes requested, is the user's to see, so the
+mark is then the pull-request icon in failed. The row in the fold keeps its
+full state, colours and words, including that a pull request is watched.
 
-Otherwise, the pull-request icon on the session's row, with how many of its pull
+On a session with no watch, the pull-request icon on the session's row, with how many of its pull
 requests are open, tinted by the worst of their states. Hovering says how
 many and why: a failing check, changes requested, waiting on review, checks
 running, or all well. It goes when none is open.

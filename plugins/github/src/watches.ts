@@ -30,9 +30,6 @@ export const GAP_MS = 10_000;
 export const HOUR_MS = 60 * 60_000;
 export const PER_HOUR = 12;
 
-/** How long a watch that ended stays on the session's mark. */
-export const END_MS = 10 * 60_000;
-
 /** Who started a watch. */
 export type By = "agent" | "user";
 
@@ -52,13 +49,6 @@ export interface Kept {
   /** How it ended, once it was merged or closed: it goes once that is
       told. */
   ended: "merged" | "closed" | null;
-}
-
-/** A watch that ended a moment ago, which the session's mark shows. */
-export interface End {
-  number: number;
-  kind: "merged" | "closed";
-  base: string;
 }
 
 /** What the watches say to the app. */
@@ -94,8 +84,6 @@ export class Watches {
   readonly #away = new Set<string>();
   readonly #told = new Map<string, number[]>();
   readonly #waits = new Map<string, () => void>();
-  readonly #ends = new Map<string, End & { at: number }>();
-  readonly #endTimers = new Map<string, () => void>();
   #ready = false;
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -195,7 +183,6 @@ export class Watches {
           };
     session.pulls.set(key, kept);
     this.#sessions.set(id, session);
-    this.#ends.delete(id);
     void this.save().catch(() => undefined);
     return kept;
   }
@@ -239,18 +226,6 @@ export class Watches {
       }
     }
     return keys;
-  }
-
-  /** The watch that ended a moment ago on a session, while its mark still
-      shows it. */
-  endOf(id: string): End | null {
-    const end = this.#ends.get(id);
-    if (end === undefined) return null;
-    if (this.#clock.now() - end.at >= END_MS) {
-      this.#ends.delete(id);
-      return null;
-    }
-    return { number: end.number, kind: end.kind, base: end.base };
   }
 
   /**
@@ -419,9 +394,7 @@ export class Watches {
   /** Stops every timer. */
   close(): void {
     for (const cancel of this.#waits.values()) cancel();
-    for (const cancel of this.#endTimers.values()) cancel();
     this.#waits.clear();
-    this.#endTimers.clear();
   }
 
   /** How long before a session may be told another line. */
@@ -444,17 +417,10 @@ export class Watches {
     for (const part of parts) {
       const kept = session.pulls.get(part.key);
       if (kept === undefined) continue;
-      const told = kept.pending.splice(0, part.count);
+      kept.pending.splice(0, part.count);
       if (kept.ended === null || kept.pending.length > 0) continue;
       session.pulls.delete(part.key);
-      const end = told.find(
-        (event) => event.kind === "merged" || event.kind === "closed",
-      );
-      this.#ended(id, kept.project, {
-        number: kept.ref.number,
-        kind: kept.ended,
-        base: end?.kind === "merged" ? end.base : "",
-      });
+      this.#out?.changed(kept.project, id);
     }
     if (session.pulls.size === 0) this.#sessions.delete(id);
     void this.save().catch(() => undefined);
@@ -469,21 +435,6 @@ export class Watches {
       if (kept !== undefined) this.#out?.notify(kept.project, id, part.line);
     }
     this.#settle(id, parts);
-  }
-
-  /** Shows a watch's end on the session's mark for END_MS. */
-  #ended(id: string, project: string, end: End): void {
-    this.#ends.set(id, { ...end, at: this.#clock.now() });
-    this.#endTimers.get(id)?.();
-    this.#endTimers.set(
-      id,
-      this.#clock.after(END_MS, () => {
-        this.#endTimers.delete(id);
-        this.#ends.delete(id);
-        this.#out?.changed(project, id);
-      }),
-    );
-    this.#out?.changed(project, id);
   }
 }
 

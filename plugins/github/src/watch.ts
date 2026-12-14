@@ -57,15 +57,7 @@ import {
   type Rights,
 } from "./pulls.js";
 import { Schedule, type Clock, type Outcome } from "./schedule.js";
-import {
-  endEyeOf,
-  eyeOf,
-  readyToMerge,
-  tallyOf,
-  watchOf,
-  type Eye,
-  type Tally,
-} from "./standing.js";
+import { readyToMerge, tallyOf, type Tally } from "./standing.js";
 import type { Store } from "./store.js";
 import { Watches, type By } from "./watches.js";
 import { listed, repoOf } from "./wording.js";
@@ -75,7 +67,7 @@ export interface Out {
   /** Sends a session's fold again. */
   fold(project: string, session: string): void;
   /** Puts the mark on a session's row, or takes it away. */
-  mark(project: string, session: string, sign: Tally | Eye | null): void;
+  mark(project: string, session: string, sign: Tally | null): void;
   /** Puts a line on a session's row. */
   notify(project: string, session: string, text: string): void;
   /** Tells a session a line in its conversation, answering with the
@@ -997,24 +989,18 @@ export class Watch {
     return changed;
   }
 
-  /** A session's mark: the eye of the pull requests it watches, the end
-      of a watch a moment ago, or the tally of its pull requests. */
-  #signOf(id: string, view: View): Tally | Eye | null {
-    const eyes: Eye[] = [];
-    for (const [key] of this.#watches.watched(id)) {
-      const pull = this.#pulls.get(key);
-      if (pull?.state === "OPEN") eyes.push(eyeOf(pull));
+  /** A session's mark: nothing while it watches a pull request, since it
+      is told and acts, but for the tally of an open pull request it does
+      not watch when that one has failed. Without a watch, the tally of
+      its pull requests. */
+  #signOf(id: string, view: View): Tally | null {
+    if (this.#watches.watched(id).length === 0) {
+      return tallyOf(view.lines.map((line) => line.pull));
     }
-    const eye = watchOf(
-      eyes,
-      tallyOf(
-        view.lines.filter((line) => !line.watch).map((line) => line.pull),
-      ),
+    const other = tallyOf(
+      view.lines.filter((line) => !line.watch).map((line) => line.pull),
     );
-    if (eye !== null) return eye;
-    const end = this.#watches.endOf(id);
-    if (end !== null) return endEyeOf(end);
-    return tallyOf(view.lines.map((line) => line.pull));
+    return other?.state === "failed" ? other : null;
   }
 
   #view(world: World, id: string): View {

@@ -557,15 +557,14 @@ it("watches a pull request for the agent's session through its tool, tells the s
     content:
       "Watching #42 in orbit/api. This conversation is told when checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed. The instructions are repeated with each notice. It ends when #42 is merged or closed.",
   });
-  const eye = await app.find(
-    (line) => line.type === "mark" && line.icon === "watch",
+  const cleared = await app.find(
+    (line) => line.type === "mark" && line.icon === null,
   );
-  expect(eye.line).toEqual({
+  expect(cleared.line).toEqual({
     type: "mark",
     project: PROJECT,
     session: "s1",
-    icon: "watch",
-    label: "Watching #42: ready to merge",
+    icon: null,
   });
 
   await answers([{ name: "lint", conclusion: "FAILURE" }]);
