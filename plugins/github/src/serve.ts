@@ -44,14 +44,14 @@ import { repoOf } from "./wording.js";
 /** What the agent is told of the watch tool. */
 const WATCH_TOOL = {
   description:
-    "Watches a pull request for this session. The conversation is told when its checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed, and the watch ends with the merge or the close. Each notice says what changed and the gh command that reads the rest. pr is the pull request's number, owner/repo#number or address; without it the session's only open pull request is watched. instructions, what the prompter asked to be done when told, are repeated with each notice. stop: true ends the watch.",
+    "Watches a pull request for this session. The conversation is told when its checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed, and the watch ends with the merge or the close. Each notice says what changed and the gh command that reads the rest. pr is the pull request's number, owner/repo#number, host/owner/repo#number or address; without a host it means the session's checkout's, and without pr the session's only open pull request is watched. instructions, what the prompter asked to be done when told, are repeated with each notice. stop: true ends the watch.",
   inputSchema: {
     type: "object",
     properties: {
       pr: {
         type: ["string", "number"],
         description:
-          "The pull request: its number, owner/repo#number or address.",
+          "The pull request: its number, owner/repo#number, host/owner/repo#number or address. A short form is on the host of the session's pull requests in that repository, else its checkout's, else the only one gh is signed in to, else github.com.",
       },
       instructions: {
         type: "string",
@@ -200,7 +200,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
       typeof args.pr !== "number"
     ) {
       throw new Error(
-        "pr is the pull request's number, owner/repo#number or address.",
+        "pr is the pull request's number, owner/repo#number, host/owner/repo#number or address.",
       );
     }
     if (args.stop === true) {
