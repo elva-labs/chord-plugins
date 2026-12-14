@@ -62,7 +62,7 @@ import {
   eyeOf,
   readyToMerge,
   tallyOf,
-  worstEye,
+  watchOf,
   type Eye,
   type Tally,
 } from "./standing.js";
@@ -944,7 +944,12 @@ export class Watch {
       const pull = this.#pulls.get(key);
       if (pull?.state === "OPEN") eyes.push(eyeOf(pull));
     }
-    const eye = worstEye(eyes);
+    const eye = watchOf(
+      eyes,
+      tallyOf(
+        view.lines.filter((line) => !line.watch).map((line) => line.pull),
+      ),
+    );
     if (eye !== null) return eye;
     const end = this.#watches.endOf(id);
     if (end !== null) return endEyeOf(end);

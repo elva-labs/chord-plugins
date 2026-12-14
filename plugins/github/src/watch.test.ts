@@ -979,6 +979,9 @@ it("watches the session's only open pull request for the agent, and tells nothin
       word: "ready to merge",
       state: "ok",
       label: "Watching #42: ready to merge",
+      long: "ready to merge",
+      number: 42,
+      unwatched: null,
     },
   ]);
 });
@@ -1338,4 +1341,20 @@ it("reads and tells a watched pull request of a session that is not running, and
   ]);
   expect(clock.next).toBe(clock.now() + WATCHED_MS);
   watch.stop();
+});
+
+it("sends the tally of the open pull requests a session does not watch along with the eye of one it does", async () => {
+  const at = await madeBy(
+    new Hub([
+      { number: 42, checks: [{ name: "test" }] },
+      { number: 43, checks: [{ name: "lint", conclusion: "FAILURE" }] },
+    ]),
+  );
+  await at.watch.heard(created("ada", "https://github.com/orbit/api/pull/43"));
+  await at.watch.watchPull("ada", PROJECT, 42, null, "user");
+  const [, sign] = at.marks.at(-1) ?? [];
+  expect(sign).toMatchObject({
+    icon: "watch",
+    unwatched: { count: 1, state: "failed" },
+  });
 });
