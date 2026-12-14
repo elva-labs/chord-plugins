@@ -23,7 +23,6 @@ import {
   reviewsOf,
   stateOf,
   summaryOf,
-  type Eye,
   type Tally,
 } from "./standing.js";
 import type { By } from "./watches.js";
@@ -485,40 +484,10 @@ export function timeOf(at: number): string {
   return `${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
-const EYES = {
-  watch: "watch",
-  merged: "check",
-  closed: "pull-request",
-} as const;
-
-/** The mark on a session's row, or null to take it away. The eye of a
-    watch is the icon alone, drawn quiet, with the state said only on
-    hover, unless a pull request the session does not watch has failed,
-    which shows as its tally with the watch added to the hover. A watch
-    that ended keeps its word. Otherwise the tally of its pull requests. */
-export function markOf(sign: Tally | Eye | null): Mark | null {
-  if (sign === null) return null;
-  if ("word" in sign) {
-    if (sign.icon === "watch") {
-      const other = sign.unwatched ?? null;
-      if (other !== null && other.state === "failed") {
-        return {
-          icon: "pull-request",
-          count: other.count,
-          state: other.state,
-          label: `${other.label}. ${sign.label}`,
-        };
-      }
-      return { icon: "watch", label: sign.label };
-    }
-    return {
-      icon: EYES[sign.icon],
-      word: sign.word,
-      state: sign.state,
-      label: sign.label,
-    };
-  }
-  const tally = sign;
+/** The mark on a session's row for the tally of its pull requests, or null
+    to take it away. */
+export function markOf(tally: Tally | null): Mark | null {
+  if (tally === null) return null;
   return {
     icon: "pull-request",
     count: tally.count,

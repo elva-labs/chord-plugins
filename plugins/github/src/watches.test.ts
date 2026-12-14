@@ -8,7 +8,6 @@ import { FakeClock, pull, settle } from "./fake.test-helper.js";
 import type { Check, Pull } from "./pulls.js";
 import { KEPT_SESSION_MS } from "./store.js";
 import {
-  END_MS,
   GAP_MS,
   HOUR_MS,
   INSTRUCTIONS_MAX,
@@ -122,7 +121,7 @@ it("tells what already needs action at once when a watch starts", () => {
   ]);
 });
 
-it("ends the watch on the merge, told once without the instructions, and shows it on the mark for a while", async () => {
+it("ends the watch on the merge, told once without the instructions", async () => {
   const at = started();
   at.kept.read(pull({ state: "MERGED", mergedBy: { login: "ada" } }), "ada");
   expect(at.tells.map((one) => one.text)).toEqual([
@@ -132,17 +131,9 @@ it("ends the watch on the merge, told once without the instructions, and shows i
   // the end is still to be told.
   expect(at.kept.keys().size).toBe(0);
   expect(at.kept.of("ada", KEY)).toBeNull();
-  expect(at.kept.endOf("ada")).toBeNull();
 
   at.kept.told("t1", "ada", "delivered");
-  expect(at.kept.endOf("ada")).toEqual({
-    number: 42,
-    kind: "merged",
-    base: "main",
-  });
   expect(at.changed).toContain("ada");
-  await at.clock.move(END_MS);
-  expect(at.kept.endOf("ada")).toBeNull();
 
   at.kept.read(pull({ state: "MERGED" }), "ada");
   expect(at.tells).toHaveLength(1);
@@ -155,7 +146,7 @@ it("ends the watch on a close, by whom", () => {
     "#42 in orbit/api was closed by mlind. The watch on it has ended.",
   );
   at.kept.told("t1", "ada", "delivered");
-  expect(at.kept.endOf("ada")?.kind).toBe("closed");
+  expect(at.kept.of("ada", KEY)).toBeNull();
 });
 
 it("lets go of a watch whose pull request is merged when first read, telling nothing", () => {

@@ -25,7 +25,7 @@ import {
 import { Missing, type Run } from "./gh.js";
 import type { Session } from "./mapping.js";
 import { BASE_MS } from "./schedule.js";
-import type { Eye, Tally } from "./standing.js";
+import type { Tally } from "./standing.js";
 import { Store } from "./store.js";
 import {
   HOST_TRIES,
@@ -36,7 +36,7 @@ import {
   Watch,
   WATCHED_MS,
 } from "./watch.js";
-import { END_MS, GAP_MS, Watches } from "./watches.js";
+import { GAP_MS, Watches } from "./watches.js";
 
 const PROJECT = "/srv/orbit";
 const TREE = "/srv/orbit/.worktrees/retry-upload";
@@ -125,7 +125,7 @@ function watching(
   const clock = new FakeClock();
   const gh = fakeGh(hub.script);
   const folds: string[] = [];
-  const marks: [string, Tally | Eye | null][] = [];
+  const marks: [string, Tally | null][] = [];
   const notes: [string, string][] = [];
   const tells: [string, string][] = [];
   const looked: string[] = [];
@@ -972,18 +972,7 @@ it("watches the session's only open pull request for the agent, and tells nothin
     by: "agent",
     instructions: "Merge once green.",
   });
-  expect(at.marks.at(-1)).toEqual([
-    "ada",
-    {
-      icon: "watch",
-      word: "ready to merge",
-      state: "ok",
-      label: "Watching #42: ready to merge",
-      long: "ready to merge",
-      number: 42,
-      unwatched: null,
-    },
-  ]);
+  expect(at.marks.at(-1)).toEqual(["ada", null]);
 });
 
 it("finds the pull request the agent names by number, owner/repo#number or address, and says which it could mean", async () => {
@@ -1188,11 +1177,7 @@ it("tells a review, comments and a conflict, repeating the instructions, and end
       "Instructions given with this watch: Fix what is asked.",
     ].join("\n"),
   ]);
-  expect(at.marks.at(-1)?.[1]).toMatchObject({
-    icon: "watch",
-    word: "changes asked",
-    state: "failed",
-  });
+  expect(at.marks.at(-1)).toEqual(["ada", null]);
   at.watch.outcome("t1", "ada", "delivered");
 
   hub.pulls = [
@@ -1209,20 +1194,9 @@ it("tells a review, comments and a conflict, repeating the instructions, and end
     "#42 in orbit/api was merged into main by you. The watch on it has ended.",
   );
   at.watch.outcome("t2", "ada", "delivered");
-  expect(at.marks.at(-1)).toEqual([
-    "ada",
-    {
-      icon: "merged",
-      word: "merged",
-      state: "ok",
-      label: "#42 merged into main",
-    },
-  ]);
+  expect(at.marks.at(-1)).toEqual(["ada", null]);
   expect(at.watch.viewOf("ada").lines[0]?.watch).toBeNull();
   expect(at.notes).toEqual([]);
-
-  await at.clock.move(END_MS);
-  expect(at.marks.at(-1)).toEqual(["ada", null]);
 });
 
 it("stops a watch the user stops on the row, or the agent with stop", async () => {
@@ -1439,7 +1413,7 @@ it("stops a watch by a short form on whatever host is watched", async () => {
   });
 });
 
-it("sends the tally of the open pull requests a session does not watch along with the eye of one it does", async () => {
+it("puts no mark on a session that watches, but the failed tally of an open pull request it does not watch, with a label that does not speak of the watch", async () => {
   const at = await madeBy(
     new Hub([
       { number: 42, checks: [{ name: "test" }] },
@@ -1447,10 +1421,23 @@ it("sends the tally of the open pull requests a session does not watch along wit
     ]),
   );
   await at.watch.heard(created("ada", "https://github.com/orbit/api/pull/43"));
+  expect(at.marks.at(-1)?.[1]).toMatchObject({ state: "failed" });
   await at.watch.watchPull("ada", PROJECT, 42, null, "user");
-  const [, sign] = at.marks.at(-1) ?? [];
-  expect(sign).toMatchObject({
-    icon: "watch",
-    unwatched: { count: 1, state: "failed" },
-  });
+  expect(at.marks.at(-1)).toEqual([
+    "ada",
+    { count: 1, state: "failed", label: "1 pull request, a failing check" },
+  ]);
+});
+
+it("clears the mark already drawn when a watch begins, and draws it again when the watch stops", async () => {
+  const at = await madeBy(
+    new Hub([
+      { number: 42, checks: [{ name: "lint", conclusion: "FAILURE" }] },
+    ]),
+  );
+  expect(at.marks.at(-1)?.[1]).toMatchObject({ count: 1, state: "failed" });
+  await at.watch.watchPull("ada", PROJECT, 42, null, "user");
+  expect(at.marks.at(-1)).toEqual(["ada", null]);
+  at.watch.unwatch("ada", KEY);
+  expect(at.marks.at(-1)?.[1]).toMatchObject({ count: 1, state: "failed" });
 });
