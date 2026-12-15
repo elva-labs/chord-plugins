@@ -116,6 +116,10 @@ export interface SessionEvent {
   /** The session that started this one, while the window still knows
       it. */
   startedBy?: string;
+  /** The session's name as its row shows it, or null for a row with none.
+      Told again when the name changes. An app that does not send names
+      leaves it out. */
+  name?: string | null;
   /** The ref the plugin gave the start that began this session, on the
       lines of its own sessions only and kept across resumes. */
   ref?: string;

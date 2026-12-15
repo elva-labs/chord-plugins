@@ -56,6 +56,8 @@ export function session(over: Partial<Session> & { id: string }): Session {
     cwd: "/srv/orbit",
     worktree: false,
     branch: null,
+    startedBy: null,
+    name: null,
     ...over,
   };
 }

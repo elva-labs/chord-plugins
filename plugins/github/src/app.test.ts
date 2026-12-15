@@ -18,11 +18,13 @@ import {
   rowId,
   rowsOf,
   sessionOf,
+  startedRowsOf,
   timeOf,
   UNWATCH,
   VIEW,
   WATCH,
   type Line,
+  type Maker,
   type View,
 } from "./app.js";
 import { pull } from "./fake.test-helper.js";
@@ -419,6 +421,16 @@ it("marks a session's row with its open pull requests, tinted by the worst", () 
       pull({ checks: [fail("x")] }),
     ])?.label,
   ).toBe("2 pull requests, a failing check");
+  expect(
+    tallyOf([pull()], [pull({ number: 51, checks: [fail("test")] })])?.label,
+  ).toBe("2 pull requests, 1 from sessions it started: a failing check");
+  expect(
+    tallyOf([pull({ state: "MERGED" })], [pull(), pull({ number: 52 })]),
+  ).toEqual({
+    count: 2,
+    state: "ok",
+    label: "2 pull requests, all from sessions it started: all well",
+  });
 
   expect(markOf(null)).toBeNull();
   expect(
@@ -502,6 +514,8 @@ it("reads a session as the app tells it", () => {
       cwd: "/srv/orbit",
       worktree: false,
       branch: null,
+      startedBy: null,
+      name: null,
     },
   });
   expect(
@@ -511,6 +525,7 @@ it("reads a session as the app tells it", () => {
       worktree: true,
       branch: "retry-upload",
       startedBy: "lead",
+      name: "Author: jitter",
     }),
   ).toEqual({
     ended: false,
@@ -521,8 +536,13 @@ it("reads a session as the app tells it", () => {
       cwd: "/srv/orbit/.worktrees/retry",
       worktree: true,
       branch: "retry-upload",
+      startedBy: "lead",
+      name: "Author: jitter",
     },
   });
+  expect(told({ name: null })?.session.name).toBeNull();
+  expect(told({ name: "" })?.session.name).toBeNull();
+  expect(told({ startedBy: "" })?.session.startedBy).toBeNull();
   expect(told({ branch: "retry-upload" })?.session.branch).toBeNull();
   expect(told({ event: "ended" })?.ended).toBe(true);
   expect(told({ ref: "review:github.com/orbit/api#42" })?.ref).toBe(
@@ -673,4 +693,73 @@ it("draws the tally of pull requests as the pull-request mark, and nothing for n
     state: "failed",
     label: "1 pull request, a failing check",
   });
+});
+
+it("draws the pull requests of started sessions led by the session that made each", () => {
+  const maker = (over: Partial<Maker> = {}): Maker => ({
+    name: "Author: jitter",
+    branch: "retry-jitter",
+    ended: false,
+    through: null,
+    ...over,
+  });
+  const started: View = {
+    lines: [line()],
+    started: [
+      {
+        ...line({ number: 51, head: "retry-jitter", checks: [fail("test")] }),
+        by: maker(),
+      },
+      {
+        ...line({ number: 53, head: "fix-flaky" }),
+        by: maker({ name: "Test fixer", through: "Author: jitter" }),
+      },
+      {
+        ...line({ number: 54, head: "retry-docs" }),
+        by: maker({ name: null, branch: "retry-docs", ended: true }),
+      },
+      {
+        ...line({ number: 55, head: "retry-more" }),
+        by: maker({
+          name: "Test fixer",
+          through: "Author: jitter",
+          ended: true,
+        }),
+      },
+    ],
+    trouble: null,
+    need: null,
+  };
+
+  const rows = startedRowsOf(started);
+  expect(rows.map((row) => row.detail)).toEqual([
+    "Author: jitter · retry-jitter · a check failed",
+    "Test fixer · fix-flaky · ready to merge",
+    "retry-docs, ended · ready to merge",
+    "Test fixer, ended · retry-more · ready to merge",
+  ]);
+  expect(rows.map((row) => row.facts?.[0])).toEqual([
+    {
+      label: "Made by",
+      text: "Author: jitter, which this session started",
+    },
+    { label: "Made by", text: "Test fixer, started by Author: jitter" },
+    {
+      label: "Made by",
+      text: "retry-docs, which this session started and which has ended",
+    },
+    {
+      label: "Made by",
+      text: "Test fixer, started by Author: jitter, which has ended",
+    },
+  ]);
+  expect(rows[0]?.id).toBe(rowId("github.com/orbit/api#51"));
+  expect(rows[0]?.actions?.map((one) => one.id)).toEqual([OPEN, WATCH]);
+  expect(rowsOf(started)).toHaveLength(1);
+  expect(startedRowsOf(view([line()]))).toEqual([]);
+  expect(startedRowsOf({ ...started, need: "missing" })).toEqual([]);
+
+  const only: View = { ...started, lines: [] };
+  expect(rowsOf(only)).toEqual([]);
+  expect(headerOf(only)).toEqual([{ id: REFRESH, label: "Refresh" }]);
 });

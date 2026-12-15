@@ -1,8 +1,10 @@
 /**
  * The claims, kept on disk by agent session id so a session's pull
- * requests outlast the plugin and the app. The file is bounded: a session
- * unseen for a month goes, so does a pull request merged or closed a few
- * days ago, and past a cap the oldest go first. Writes go one at a time,
+ * requests outlast the plugin and the app, and beside them which session
+ * started which, so a starter still shows the pull requests of a session
+ * that ended. The file is bounded: a session unseen for a month goes, so
+ * does a pull request merged or closed a few days ago, and past a cap the
+ * oldest go first. Writes go one at a time,
  * each written beside the file and moved into place.
  */
 
@@ -10,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { KEPT_CLOSED_MS } from "./mapping.js";
+import { KEPT_CLOSED_MS, type Link } from "./mapping.js";
 
 /** The environment variable that moves the file somewhere other than the
     home directory. */
@@ -37,6 +39,8 @@ export const MAX_SESSIONS = 200;
 export const MAX_PULLS = 50;
 /** How long a session is kept after it was last seen. */
 export const KEPT_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+/** How many links between sessions are kept. */
+export const MAX_LINKS = 1000;
 
 interface Claim {
   key: string;
@@ -52,10 +56,16 @@ interface Kept {
   pulls: Claim[];
 }
 
+interface KeptLink extends Link {
+  /** When the started session was last seen. */
+  seen: number;
+}
+
 /** The claims of every session, in memory and on disk. */
 export class Store {
   readonly #file: string;
   #sessions = new Map<string, Kept>();
+  #links = new Map<string, KeptLink>();
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(path: string = file()) {
@@ -80,10 +90,18 @@ export class Store {
       typeof value === "object" && value !== null
         ? (value as Record<string, unknown>).sessions
         : null;
-    if (typeof sessions !== "object" || sessions === null) return;
-    for (const [id, kept] of Object.entries(sessions)) {
-      const sound = soundKept(kept);
-      if (sound !== null) this.#sessions.set(id, sound);
+    if (typeof sessions === "object" && sessions !== null) {
+      for (const [id, kept] of Object.entries(sessions)) {
+        const sound = soundKept(kept);
+        if (sound !== null) this.#sessions.set(id, sound);
+      }
+    }
+    const links = (value as Record<string, unknown> | null)?.links;
+    if (typeof links === "object" && links !== null) {
+      for (const [id, link] of Object.entries(links)) {
+        const sound = soundLink(link);
+        if (sound !== null && sound.by !== id) this.#links.set(id, sound);
+      }
     }
     this.prune(now);
   }
@@ -125,6 +143,52 @@ export class Store {
   seen(id: string, now: number): void {
     const kept = this.#sessions.get(id);
     if (kept !== undefined) kept.seen = now;
+    const link = this.#links.get(id);
+    if (link !== undefined) link.seen = now;
+  }
+
+  /** Which session started which, by the started session's id. */
+  links(): Map<string, Link> {
+    const links = new Map<string, Link>();
+    for (const [id, { by, at, name, branch }] of this.#links) {
+      links.set(id, { by, at, name, branch });
+    }
+    return links;
+  }
+
+  /**
+   * Notes what the app told of a session: the session that started it,
+   * when it said, and its name and branch. A session the app names no
+   * starter for keeps the one it had, since the app forgets a starter it
+   * no longer knows. Answers whether anything kept changed.
+   */
+  link(
+    id: string,
+    by: string | null,
+    name: string | null,
+    branch: string | null,
+    now: number,
+  ): boolean {
+    const had = this.#links.get(id);
+    if (by === id) by = null;
+    if (had === undefined) {
+      if (by === null) return false;
+      this.#links.set(id, { by, at: now, name, branch, seen: now });
+      this.prune(now);
+      return true;
+    }
+    had.seen = now;
+    if (
+      (by === null || had.by === by) &&
+      had.name === name &&
+      had.branch === branch
+    ) {
+      return false;
+    }
+    if (by !== null) had.by = by;
+    had.name = name;
+    had.branch = branch;
+    return true;
   }
 
   /** Notes when a claimed pull request was merged or closed, or that it
@@ -155,6 +219,13 @@ export class Store {
         this.#sessions.delete(id);
       }
     }
+    for (const [id, link] of this.#links) {
+      if (now - link.seen >= KEPT_SESSION_MS) this.#links.delete(id);
+    }
+    if (this.#links.size > MAX_LINKS) {
+      const newest = [...this.#links].sort((a, b) => b[1].seen - a[1].seen);
+      this.#links = new Map(newest.slice(0, MAX_LINKS));
+    }
     if (this.#sessions.size <= MAX_SESSIONS) return;
     const newest = [...this.#sessions].sort((a, b) => b[1].seen - a[1].seen);
     this.#sessions = new Map(newest.slice(0, MAX_SESSIONS));
@@ -168,7 +239,11 @@ export class Store {
   /** Writes the claims, after any write already on its way. */
   save(): Promise<void> {
     const text = `${JSON.stringify(
-      { version: 1, sessions: Object.fromEntries(this.#sessions) },
+      {
+        version: 1,
+        sessions: Object.fromEntries(this.#sessions),
+        links: Object.fromEntries(this.#links),
+      },
       null,
       2,
     )}\n`;
@@ -195,4 +270,26 @@ function soundKept(value: unknown): Kept | null {
     });
   }
   return { seen: kept.seen, pulls };
+}
+
+function soundLink(value: unknown): KeptLink | null {
+  if (typeof value !== "object" || value === null) return null;
+  const link = value as Record<string, unknown>;
+  if (
+    typeof link.by !== "string" ||
+    link.by === "" ||
+    typeof link.at !== "number" ||
+    typeof link.seen !== "number"
+  ) {
+    return null;
+  }
+  const text = (one: unknown): string | null =>
+    typeof one === "string" && one !== "" ? one : null;
+  return {
+    by: link.by,
+    at: link.at,
+    seen: link.seen,
+    name: text(link.name),
+    branch: text(link.branch),
+  };
 }

@@ -99,7 +99,8 @@ p.run();
   plugin's page, a command a session ran that the manifest's `commands`
   asks to hear, or the request to stop. A session's event says the folder
   it runs in, whether that is a worktree the app made for it and on which
-  branch, and the session that started it.
+  branch, the session that started it, and its name, told again when the
+  name changes.
 - `open`, `diff`, `present` and `notify` show a place in the viewer, a
   file's diff, media, or a line on a session's row, the same means the
   agent has. `notify(project, text, null, target)` names no session and is

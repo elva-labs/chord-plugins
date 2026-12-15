@@ -4,8 +4,8 @@
  * a claim, a session working in the worktree the app made for it also has
  * the pull requests whose head is its branch, from one of its folder's
  * remotes, in its folder's repository. A folder alone never makes one
- * anyone's, and a pull request shows only for the sessions it is the own
- * of, never for the session that started them.
+ * anyone's. A session that started others also shows theirs, and those of
+ * the sessions they started, apart from its own.
  */
 
 import { repoKey, refOfKey, type PullRef, type Repo } from "./address.js";
@@ -20,6 +20,23 @@ export interface Session {
   /** Whether the folder is a worktree the app made for this session. */
   worktree: boolean;
   /** The worktree's branch, when the app knows it. */
+  branch: string | null;
+  /** The session that started this one, when the app said. */
+  startedBy: string | null;
+  /** The session's name, or null when it has none or the app does not
+      say. */
+  name: string | null;
+}
+
+/** Which session started a session, kept after either has ended. */
+export interface Link {
+  /** The session that started it. */
+  by: string;
+  /** When the link was first known, which orders a starter's sessions. */
+  at: number;
+  /** The session's name and branch as last told, which name it once it
+      has ended. */
+  name: string | null;
   branch: string | null;
 }
 
@@ -38,6 +55,8 @@ export interface World {
   pulls: ReadonlyMap<string, Pull>;
   /** The keys found for a branch, by `branchKey`. */
   branches: ReadonlyMap<string, readonly string[]>;
+  /** Which session started which, by the started session's id. */
+  links: ReadonlyMap<string, Link>;
   now: number;
 }
 
@@ -95,8 +114,69 @@ export function owners(world: World, key: string): string[] {
   );
 }
 
-/** What to read: every pull request a known session claimed that is still
-    shown, and every made worktree's branch in its folder's repository. */
+/** The sessions a session started, and those they started in turn, each
+    followed by its own, in the order they were started. */
+export function startedUnder(world: World, id: string): string[] {
+  const children = new Map<string, { id: string; at: number }[]>();
+  for (const [child, link] of world.links) {
+    const list = children.get(link.by) ?? [];
+    list.push({ id: child, at: link.at });
+    children.set(link.by, list);
+  }
+  const under: string[] = [];
+  const met = new Set([id]);
+  const walk = (from: string): void => {
+    const list = [...(children.get(from) ?? [])].sort(
+      (a, b) => a.at - b.at || a.id.localeCompare(b.id),
+    );
+    for (const child of list) {
+      if (met.has(child.id)) continue;
+      met.add(child.id);
+      under.push(child.id);
+      walk(child.id);
+    }
+  };
+  walk(id);
+  return under;
+}
+
+/** The pull requests of the sessions a session started, at any depth,
+    with the session that made each, leaving out the session's own. */
+export function fromStarted(
+  world: World,
+  id: string,
+): { key: string; by: string }[] {
+  const shown = new Set(owned(world, id));
+  const found: { key: string; by: string }[] = [];
+  for (const child of startedUnder(world, id)) {
+    for (const key of owned(world, child)) {
+      if (shown.has(key)) continue;
+      shown.add(key);
+      found.push({ key, by: child });
+    }
+  }
+  return found;
+}
+
+/** The sessions whose rows are told of a change to a pull request: the
+    running sessions it is the own of, or, when none runs, the nearest
+    running session up the chain from the one that claimed it. */
+export function toldOf(world: World, key: string): string[] {
+  const own = owners(world, key);
+  if (own.length > 0) return own;
+  let at = claimerOf(world, key);
+  const met = new Set<string>();
+  while (at !== null && !met.has(at)) {
+    if (world.sessions.has(at)) return [at];
+    met.add(at);
+    at = world.links.get(at)?.by ?? null;
+  }
+  return [];
+}
+
+/** What to read: every pull request a known session, or a session one
+    started at any depth, claimed that is still shown, and every made
+    worktree's branch in its folder's repository. */
 export function wanted(world: World): {
   refs: PullRef[];
   branches: { repo: Repo; branch: string }[];
@@ -104,9 +184,11 @@ export function wanted(world: World): {
   const refs = new Map<string, PullRef>();
   const branches = new Map<string, { repo: Repo; branch: string }>();
   for (const session of world.sessions.values()) {
-    for (const key of world.claims.get(session.id) ?? []) {
-      const ref = refOfKey(key);
-      if (ref !== null && current(world, key)) refs.set(key, ref);
+    for (const id of [session.id, ...startedUnder(world, session.id)]) {
+      for (const key of world.claims.get(id) ?? []) {
+        const ref = refOfKey(key);
+        if (ref !== null && current(world, key)) refs.set(key, ref);
+      }
     }
     if (!session.worktree || session.branch === null) continue;
     const place = world.places.get(session.cwd);

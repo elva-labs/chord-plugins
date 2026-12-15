@@ -1,7 +1,8 @@
 # github
 
-The pull requests a session made, on GitHub or GitHub Enterprise, with
-their checks and reviews: one fold under the session, a mark on its row,
+The pull requests a session made, and those of the sessions it started,
+on GitHub or GitHub Enterprise, with their checks and reviews: one fold
+under the session, a mark on its row,
 and a line on that row when something about them changes. A pull request
 can be watched for a session, which then is told in its conversation what
 changed. It reads everything through `gh`, signed in as you are.
@@ -18,13 +19,29 @@ who requested changes, approved or was asked to review, whether it merges
 without conflicts or is behind its base, whether it is a draft, and, once
 it is done, that it was merged or closed.
 
+**From sessions it started**, a group inside the fold, holds the pull
+requests of the sessions this one started, and of the sessions they
+started in turn, at any depth. They are ordered by the session that made
+them, each session's followed by those of the sessions it started, open
+ones first, then by number. Each row's second line starts with the name
+of the session that made it, and its first fact says who that is: "Made
+by Author: jitter, which this session started", or "started by" the
+session that started it when that is not this one, and "which has ended"
+once it has. A session without a name, or an app that does not send
+names, is named by its worktree's branch. A session that is closed and
+one that is put away both read as ended, and their pull requests stay
+listed as long as their claims do. A session that started none has no
+group, and the fold of a session that was started is as it would be
+without a starter.
+
 Enter opens the pull request on GitHub. Merge is on the row when GitHub
 says it can go in as it is and you may merge it; it asks first, naming the
 base and the repository's own way of merging, and merges with that, only
 if the head is still the commit you saw. The header reads everything again
 with Refresh.
 
-When nothing is owned there is no fold. The line beside the title is
+When nothing is owned and no session it started has any, there is no
+fold. The line beside the title is
 empty unless something stands in the way of the session's pull requests;
 then it says what and how to fix it, and the header says Try again: `gh`
 not on the PATH, a host `gh` is not signed in to, with the `gh auth login
@@ -67,8 +84,13 @@ A session in a worktree the app made for it also owns the pull request
 whose head is its branch, unless another session claimed it. A folder alone
 is never enough, so sessions sharing a checkout do not see each other's.
 
-A pull request shows only in the session that owns it. A session that
-started others does not show theirs.
+A pull request is one session's own. The session that started it, and
+the one that started that one, show it in their group as above, from the
+`startedBy` the app tells, kept on disk so it outlasts the session that
+was started. A started session whose worktree's branch found a pull
+request claims it once it is read, so it stays with its starter after
+the session ends. When a starter goes on from its notes under a new id,
+the app tells its sessions again with the new one.
 
 ## Watching a pull request
 
@@ -88,7 +110,9 @@ tells. Falling behind the base is not told.
   mode and in a session that reads only.
 - **You** start one with Watch on the pull request's row, which asks for
   instructions, or none. A watched row says watching, opens to since when
-  and the instructions kept, and offers Stop watching instead.
+  and the instructions kept, and offers Stop watching instead. Watch on a
+  row from a session it started watches it for the session whose fold it
+  is, and the pull request stays the other session's.
 
 `host/owner/repo#number` and the address name the host outright. Without
 one, `owner/repo#number` is on the host of a pull request the session has
@@ -138,9 +162,10 @@ mark is then the pull-request icon in failed. The row in the fold keeps its
 full state, colours and words, including that a pull request is watched.
 
 On a session with no watch, the pull-request icon on the session's row, with how many of its pull
-requests are open, tinted by the worst of their states. Hovering says how
-many and why: a failing check, changes requested, waiting on review, checks
-running, or all well. It goes when none is open.
+requests are open, and of those of the sessions it started, tinted by the
+worst of their states. Hovering says how many, how many of them came from
+sessions it started, and why: a failing check, changes requested, waiting
+on review, checks running, or all well. It goes when none is open.
 
 ## The lines on the row
 
@@ -149,7 +174,9 @@ a check fails, when the checks pass after failing, when someone approves,
 requests changes or comments in a review, and when one is merged or closed.
 Each change is told once, and nothing is told about a pull request the
 first time it is seen. Your own reviews are not told. Only the session that
-owns the pull request is told, and once that session has ended nobody is.
+owns the pull request is told while it runs. Once it has ended, the
+nearest running session up the chain of those that started it is told
+instead, and nobody when none runs.
 A pull request the session watches is told in its conversation instead.
 There are no settings, so every kind is on.
 
@@ -305,7 +332,9 @@ agent is `watch`.
 session owns, keyed by the agent's session id, so they outlast the plugin
 and the app. A pull request merged or closed three days ago goes, so does a
 session not seen for a month, and past 200 sessions or 50 pull requests a
-session the oldest go first. The chips chosen are in `chips.json` beside
+session the oldest go first. Which session started which is kept beside
+the claims, with each started session's name and branch, until it has not
+been seen for a month, and at most 1000. The chips chosen are in `chips.json` beside
 it, by session id and by project, until a month after a choice was last
 made or its session last seen, and at most 200 of each. The watches are in
 `watches.json` beside it, by session id, with their instructions and what
