@@ -852,9 +852,8 @@ export class Watch {
     this.#troubles = troubles;
 
     // A running session in a pull request's own worktree takes it, while
-    // it is still shown, from a
-    // session that ended, as one that goes on from another under a new id
-    // does. A session another started keeps what its branch found, so the
+    // it is still shown, from a session that ended, as one that goes on
+    // from another under a new id does. A session another started keeps what its branch found, so the
     // starter still shows it once that session has ended.
     const found = this.#world(now);
     for (const id of this.#sessions.keys()) {
