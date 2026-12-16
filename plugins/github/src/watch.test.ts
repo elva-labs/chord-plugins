@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -857,6 +857,30 @@ it("gives a worktree's pull request to the session that goes on there under a ne
     .viewOf("lead")
     .started?.find((one) => one.pull.key === FIXER);
   expect(row?.by.ended).toBe(false);
+});
+
+it("claims nothing for a worktree's pull request merged or closed too long ago to show", async () => {
+  const hub = new Hub([
+    { number: 42 },
+    { number: 51 },
+    {
+      number: 53,
+      headRefName: "fix-flaky",
+      state: "MERGED",
+      closedAt: "2026-11-01T10:00:00Z",
+    },
+  ]);
+  const at = watching(hub);
+  await family(at);
+  const saved = () => readFileSync(at.path, "utf8");
+
+  await at.watch.refresh();
+  const before = saved();
+  await at.watch.refresh();
+  await at.watch.written();
+
+  expect(at.store.claims().get("fixer")).toBeUndefined();
+  expect(saved()).toBe(before);
 });
 
 it("draws and reads for a starter when a session it started is first told as it ends", async () => {

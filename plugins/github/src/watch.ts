@@ -43,6 +43,7 @@ import {
 import {
   branchKey,
   claimerOf,
+  current,
   fromStarted,
   onBranch,
   owned,
@@ -850,7 +851,8 @@ export class Watch {
     }
     this.#troubles = troubles;
 
-    // A running session in a pull request's own worktree takes it from a
+    // A running session in a pull request's own worktree takes it, while
+    // it is still shown, from a
     // session that ended, as one that goes on from another under a new id
     // does. A session another started keeps what its branch found, so the
     // starter still shows it once that session has ended.
@@ -859,6 +861,7 @@ export class Watch {
       const claims = found.claims.get(id) ?? [];
       for (const key of onBranch(found, id)) {
         if (claims.includes(key) || !this.#pulls.has(key)) continue;
+        if (!current(found, key)) continue;
         const claimer = claimerOf(found, key);
         if (claimer === null && !found.links.has(id)) continue;
         if (claimer !== null && this.#sessions.has(claimer)) continue;
