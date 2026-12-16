@@ -24,6 +24,9 @@ import {
   rowsOf,
   SECTION,
   sessionOf,
+  STARTED,
+  STARTED_TITLE,
+  startedRowsOf,
   TITLE,
   UNWATCH,
   VIEW,
@@ -88,7 +91,7 @@ export function watchingText(
 
 /** Runs the plugin until the app stops it or the input ends. */
 export async function serve(options: RunOptions = {}): Promise<void> {
-  const p = plugin({ name: "github", version: "0.1.0", view: "wide" });
+  const p = plugin({ name: "github", version: "0.2.0", view: "wide" });
   const pauses = new Pauses();
 
   const watch = new Watch({
@@ -100,6 +103,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     out: {
       fold: (project, session) => {
         void p.refresh(SECTION, project, session);
+        void p.refresh(STARTED, project, session);
         offers.changed();
       },
       mark: (project, session, sign) => p.mark(project, session, markOf(sign)),
@@ -152,44 +156,53 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     ],
   });
 
-  p.action(SECTION, OPEN, ({ row, session, openUrl }) => {
-    const review = keyOfReviewRow(row?.id);
-    if (review !== null) {
-      const url = offers.askOf(review)?.url;
-      if (url !== undefined) openUrl(url);
-      return;
-    }
-    openUrl(watch.urlOf(session, keyOfRow(row?.id)));
+  // The pull requests of the sessions a session started, a group inside
+  // the fold. Its rows take the same actions as the fold's own.
+  p.section(STARTED, {
+    title: STARTED_TITLE,
+    rows: ({ session }) => startedRowsOf(watch.viewOf(session)),
   });
 
-  p.action(SECTION, MERGE, async ({ row, session, input }) => {
-    if (!confirmed(input)) return;
-    await watch.merge(session, keyOfRow(row?.id));
-  });
+  for (const section of [SECTION, STARTED]) {
+    p.action(section, OPEN, ({ row, session, openUrl }) => {
+      const review = keyOfReviewRow(row?.id);
+      if (review !== null) {
+        const url = offers.askOf(review)?.url;
+        if (url !== undefined) openUrl(url);
+        return;
+      }
+      openUrl(watch.urlOf(session, keyOfRow(row?.id)));
+    });
 
-  p.action(SECTION, WATCH, async ({ row, session, project, input }) => {
-    if (session === null) {
-      throw new Error("a watch is for a session: use the session's fold");
-    }
-    const key = keyOfRow(row?.id);
-    const line = watch
-      .viewOf(session)
-      .lines.find((one) => one.pull.key === key);
-    if (line === undefined) {
-      throw new Error("that pull request is no longer shown");
-    }
-    await watch.watchPull(
-      session,
-      project,
-      line.pull,
-      instructionsOf(input),
-      "user",
-    );
-  });
+    p.action(section, MERGE, async ({ row, session, input }) => {
+      if (!confirmed(input)) return;
+      await watch.merge(session, keyOfRow(row?.id));
+    });
 
-  p.action(SECTION, UNWATCH, ({ row, session }) => {
-    watch.unwatch(session, keyOfRow(row?.id));
-  });
+    // A watch on a started session's pull request is the session's whose
+    // fold it is.
+    p.action(section, WATCH, async ({ row, session, project, input }) => {
+      if (session === null) {
+        throw new Error("a watch is for a session: use the session's fold");
+      }
+      const key = keyOfRow(row?.id);
+      const line = watch.shown(session).find((one) => one.pull.key === key);
+      if (line === undefined) {
+        throw new Error("that pull request is no longer shown");
+      }
+      await watch.watchPull(
+        session,
+        project,
+        line.pull,
+        instructionsOf(input),
+        "user",
+      );
+    });
+
+    p.action(section, UNWATCH, ({ row, session }) => {
+      watch.unwatch(session, keyOfRow(row?.id));
+    });
+  }
 
   p.tool("watch", WATCH_TOOL, async (args, { project, session }) => {
     if (session === null) {
@@ -263,7 +276,7 @@ export async function serve(options: RunOptions = {}): Promise<void> {
     const told = sessionOf(event);
     if (told === null) return;
     if (told.ended) {
-      watch.ended(told.session.id);
+      watch.ended(told.session.id, told.session);
       offers.ended(told.session.id);
     } else {
       watch.told(told.session);

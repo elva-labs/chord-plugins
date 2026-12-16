@@ -31,6 +31,11 @@ import type { By } from "./watches.js";
 export const SECTION = "pulls";
 export const TITLE = "Pull requests";
 
+/** The group inside the fold for the pull requests of the sessions a
+    session started. */
+export const STARTED = "started";
+export const STARTED_TITLE = "From sessions it started";
+
 /** The actions, by id. */
 export const OPEN = "open";
 export const MERGE = "merge";
@@ -54,7 +59,7 @@ const SIGN_ROW = "need:sign-in";
 /** A session as the app tells it, whether it ended and the ref the plugin
     started it with, or null for one without an id. An app that says
     nothing of a folder or a worktree gives the project's folder and no
-    worktree. */
+    worktree, and one that says nothing of a name gives none. */
 export function sessionOf(
   event: SessionEvent,
 ): { session: Session; ended: boolean; ref: string | null } | null {
@@ -69,6 +74,9 @@ export function sessionOf(
       cwd: filled(event.cwd) ?? event.project,
       worktree,
       branch: worktree ? filled(event.branch) : null,
+      startedBy: filled(event.startedBy),
+      name: filled(event.name),
+      continues: filled(event.continues),
     },
   };
 }
@@ -119,9 +127,28 @@ export interface Line {
   watch?: Watching | null;
 }
 
+/** The session that made a pull request a session started, as its row
+    names it. */
+export interface Maker {
+  name: string | null;
+  branch: string | null;
+  /** Whether it is no longer running. */
+  ended: boolean;
+  /** How the session that started it is named, or null when that is the
+      session whose fold it is. */
+  through: string | null;
+}
+
+/** A pull request of a session this one started. */
+export interface Started extends Line {
+  by: Maker;
+}
+
 /** What a session's fold shows. */
 export interface View {
   lines: Line[];
+  /** The pull requests of the sessions it started, at any depth. */
+  started?: Started[];
   trouble: Trouble | null;
   /** What gh lacks on this machine, shown on the project's own fold. */
   need: Need | null;
@@ -179,12 +206,52 @@ export function keyOfReviewRow(id: string | undefined): string | null {
 /** The fold's rows. */
 export function rowsOf(view: View, platform = process.platform): Row[] {
   if (view.need !== null) return needRows(view.need, platform);
+  const withRepo = spansRepos(view);
+  return view.lines.map((line) => rowOf(line, withRepo));
+}
+
+/** The rows of the group for the pull requests of the sessions it
+    started. */
+export function startedRowsOf(view: View): Row[] {
+  if (view.need !== null) return [];
+  const withRepo = spansRepos(view);
+  return (view.started ?? []).map((line) => rowOf(line, withRepo, line.by));
+}
+
+/** Whether the fold's pull requests are in more than one repository. */
+function spansRepos(view: View): boolean {
   const repos = new Set(
-    view.lines.map(
+    [...view.lines, ...(view.started ?? [])].map(
       (line) => `${line.pull.host}/${line.pull.owner}/${line.pull.name}`,
     ),
   );
-  return view.lines.map((line) => rowOf(line, repos.size > 1));
+  return repos.size > 1;
+}
+
+/** How a session that made a pull request is named: by its name, else
+    its branch. */
+export function makerName(maker: Pick<Maker, "name" | "branch">): string {
+  return maker.name ?? maker.branch ?? "A started session";
+}
+
+/** What a row of a started session's pull request says first: who made
+    it, and who started that one when it is not this session. */
+function makerFact(maker: Maker): Fact {
+  const who = makerName(maker);
+  if (maker.through === null) {
+    return {
+      label: "Made by",
+      text: maker.ended
+        ? `${who}, which this session started and which has ended`
+        : `${who}, which this session started`,
+    };
+  }
+  return {
+    label: "Made by",
+    text: maker.ended
+      ? `${who}, started by ${maker.through}, which has ended`
+      : `${who}, started by ${maker.through}`,
+  };
 }
 
 /** How gh is installed on a platform, as a command to run, or null where
@@ -235,13 +302,20 @@ function needRows(need: Need, platform: string): Row[] {
   ];
 }
 
-/** One pull request's row. */
-export function rowOf(line: Line, withRepo: boolean): Row {
+/** One pull request's row, led by the session that made it when that is
+    a session this one started. */
+export function rowOf(
+  line: Line,
+  withRepo: boolean,
+  maker: Maker | null = null,
+): Row {
   const { pull } = line;
   const watch = line.watch ?? null;
+  const who = maker === null ? null : makerName(maker);
   const parts = [
+    ...(maker === null ? [] : [maker.ended ? `${who}, ended` : who]),
     ...(withRepo ? [pull.name] : []),
-    pull.head,
+    ...(who === pull.head ? [] : [pull.head]),
     ...(watch === null ? [] : ["watching"]),
     summaryOf(pull),
   ];
@@ -257,7 +331,11 @@ export function rowOf(line: Line, withRepo: boolean): Row {
     ...(state === null ? {} : { state }),
     actions,
     default: OPEN,
-    facts: [...watchFacts(watch, state), ...factsOf(pull)].slice(0, 8),
+    facts: [
+      ...(maker === null ? [] : [makerFact(maker)]),
+      ...watchFacts(watch, state),
+      ...factsOf(pull),
+    ].slice(0, 8),
   };
 }
 
@@ -448,7 +526,7 @@ function people(who: string[]): string {
 export function headerOf(view: View): Action[] {
   if (view.need !== null) return [{ id: REFRESH, label: "Check again" }];
   if (view.trouble !== null) return [{ id: REFRESH, label: "Try again" }];
-  if (view.lines.length === 0) return [];
+  if (view.lines.length === 0 && (view.started ?? []).length === 0) return [];
   return [{ id: REFRESH, label: "Refresh" }];
 }
 

@@ -136,10 +136,11 @@ export interface Tally {
   label: string;
 }
 
-/** The tally of some pull requests, counting only the open ones, or null
-    when none is open. */
-export function tallyOf(pulls: Pull[]): Tally | null {
-  const open = pulls.filter((pull) => pull.state === "OPEN");
+/** The tally of a session's pull requests and those of the sessions it
+    started, counting only the open ones, or null when none is open. */
+export function tallyOf(pulls: Pull[], started: Pull[] = []): Tally | null {
+  const theirs = started.filter((pull) => pull.state === "OPEN").length;
+  const open = [...pulls, ...started].filter((pull) => pull.state === "OPEN");
   if (open.length === 0) return null;
   const state = worst(open.map(stateOf)) ?? "ok";
   const why =
@@ -152,6 +153,18 @@ export function tallyOf(pulls: Pull[]): Tally | null {
         : state === "busy"
           ? "checks running"
           : "all well";
-  const noun = open.length === 1 ? "pull request" : "pull requests";
-  return { count: open.length, state, label: `${open.length} ${noun}, ${why}` };
+  const noun =
+    (theirs === 0 ? "" : "open ") +
+    (open.length === 1 ? "pull request" : "pull requests");
+  const from =
+    theirs === 0
+      ? ""
+      : theirs === open.length
+        ? " all from sessions it started:"
+        : ` ${theirs} from sessions it started:`;
+  return {
+    count: open.length,
+    state,
+    label: `${open.length} ${noun},${from} ${why}`,
+  };
 }

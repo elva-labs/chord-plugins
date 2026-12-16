@@ -170,3 +170,57 @@ it("reads a missing or broken file as no claims, and skips what is not sound", a
   await fromOdd.load(NOW);
   expect(fromOdd.claims()).toEqual(new Map([["s1", [A41]]]));
 });
+
+it("keeps which session started which, with its name and branch, on disk", async () => {
+  const store = new Store(path);
+  expect(store.link("solo", null, "Solo", null, NOW)).toBe(false);
+  expect(store.link("self", "self", null, null, NOW)).toBe(false);
+  expect(store.link("jitter", "lead", "Author: jitter", null, NOW)).toBe(true);
+  expect(store.link("jitter", "lead", "Author: jitter", null, NOW)).toBe(false);
+  // A line naming no starter keeps the one known.
+  expect(store.link("jitter", null, "Jitter", "retry", NOW + 1)).toBe(true);
+  expect(store.link("jitter", "lead-2", "Jitter", "retry", NOW + 2)).toBe(true);
+  expect(store.links()).toEqual(
+    new Map([
+      ["jitter", { by: "lead-2", at: NOW, name: "Jitter", branch: "retry" }],
+    ]),
+  );
+  await store.save();
+
+  const again = new Store(path);
+  await again.load(NOW + 3);
+  expect(again.links()).toEqual(store.links());
+
+  await writeFile(
+    path,
+    JSON.stringify({
+      version: 1,
+      sessions: {},
+      links: {
+        bad: { by: 4, at: NOW, seen: NOW },
+        loop: { by: "loop", at: NOW, seen: NOW },
+        old: { by: "lead", at: NOW, seen: NOW - KEPT_SESSION_MS },
+      },
+    }),
+  );
+  const broken = new Store(path);
+  await broken.load(NOW);
+  expect(broken.links().size).toBe(0);
+});
+
+it("lets go of a link once its session is unseen for a month", () => {
+  const store = new Store(path);
+  store.link("jitter", "lead", null, null, NOW);
+  store.seen("jitter", NOW + KEPT_SESSION_MS - 1);
+  store.prune(NOW + KEPT_SESSION_MS);
+  expect(store.links().has("jitter")).toBe(true);
+  store.prune(NOW + 2 * KEPT_SESSION_MS);
+  expect(store.links().size).toBe(0);
+});
+
+it("keeps a link's branch when a line tells none", () => {
+  const store = new Store("/nowhere/sessions.json");
+  store.link("child", "lead", "Child", "fix-flaky", 0);
+  expect(store.link("child", null, "Child", null, 1)).toBe(false);
+  expect(store.links().get("child")?.branch).toBe("fix-flaky");
+});

@@ -694,7 +694,9 @@ it("watches a pull request from its row with the instructions asked, and stops f
   });
   const unwatched = await app.find(
     (line) =>
-      line.type === "section" && line.rows[0]?.facts?.[0]?.label !== "Watching",
+      line.type === "section" &&
+      line.id === "pulls" &&
+      line.rows[0]?.facts?.[0]?.label !== "Watching",
     watched.at + 1,
   );
   expect(

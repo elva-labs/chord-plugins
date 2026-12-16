@@ -3,10 +3,14 @@ import { pull, REPO, session } from "./fake.test-helper.js";
 import {
   branchKey,
   claimerOf,
+  fromStarted,
   KEPT_CLOSED_MS,
   owned,
   owners,
+  startedUnder,
+  toldOf,
   wanted,
+  type Link,
   type Session,
   type World,
 } from "./mapping.js";
@@ -28,6 +32,8 @@ interface Given {
   places?: Record<string, Place | null>;
   pulls?: Pull[];
   branches?: Record<string, string[]>;
+  /** Which session started which, by the started one. */
+  links?: Record<string, string>;
   now?: number;
 }
 
@@ -38,6 +44,12 @@ function world(given: Given): World {
     places: new Map(Object.entries(given.places ?? {})),
     pulls: new Map((given.pulls ?? []).map((one) => [one.key, one])),
     branches: new Map(Object.entries(given.branches ?? {})),
+    links: new Map(
+      Object.entries(given.links ?? {}).map(([id, by], at): [string, Link] => [
+        id,
+        { by, at, name: null, branch: null },
+      ]),
+    ),
     now: given.now ?? NOW,
   };
 }
@@ -244,15 +256,73 @@ it("keeps a merged or closed pull request a few days, then lets it go", () => {
   ]);
 });
 
-it("shows a session only its own pull requests, not those of the sessions it started", () => {
+it("keeps a session's own pull requests apart from those of the sessions it started", () => {
   const w = world({
     sessions: [session({ id: "lead" }), session({ id: "child" })],
     claims: { lead: [A41], child: [A43] },
     pulls: [pull({ number: 41 }), pull({ number: 43 })],
+    links: { child: "lead" },
   });
 
   expect(owned(w, "lead")).toEqual([A41]);
   expect(owners(w, A43)).toEqual(["child"]);
+  expect(fromStarted(w, "lead")).toEqual([{ key: A43, by: "child" }]);
+  expect(fromStarted(w, "child")).toEqual([]);
+});
+
+it("finds the sessions started at any depth, each followed by its own, and stops at a loop", () => {
+  const w = world({
+    sessions: [session({ id: "lead" })],
+    claims: { jitter: [A41], fixer: [A42], docs: [A43] },
+    links: { jitter: "lead", fixer: "jitter", docs: "lead" },
+  });
+
+  expect(startedUnder(w, "lead")).toEqual(["jitter", "fixer", "docs"]);
+  expect(fromStarted(w, "lead")).toEqual([
+    { key: A41, by: "jitter" },
+    { key: A42, by: "fixer" },
+    { key: A43, by: "docs" },
+  ]);
+  expect(fromStarted(w, "jitter")).toEqual([{ key: A42, by: "fixer" }]);
+
+  const loop = world({ links: { a: "b", b: "a" } });
+  expect(startedUnder(loop, "a")).toEqual(["b"]);
+});
+
+it("wants what an ended session claimed while a session up its chain runs", () => {
+  const ended = world({
+    sessions: [session({ id: "lead" })],
+    claims: { jitter: [A41], fixer: [A42], stray: [A43] },
+    links: { jitter: "lead", fixer: "jitter" },
+  });
+  expect(wanted(ended).refs).toEqual([
+    { ...REPO, number: 41 },
+    { ...REPO, number: 42 },
+  ]);
+});
+
+it("tells a change to the running owner, else the nearest running session up the chain", () => {
+  const links = { jitter: "lead", fixer: "jitter" };
+  const claims = { fixer: [A42] };
+  const running = world({
+    sessions: [session({ id: "lead" }), session({ id: "fixer" })],
+    claims,
+    links,
+  });
+  expect(toldOf(running, A42)).toEqual(["fixer"]);
+
+  const middle = world({
+    sessions: [session({ id: "lead" }), session({ id: "jitter" })],
+    claims,
+    links,
+  });
+  expect(toldOf(middle, A42)).toEqual(["jitter"]);
+
+  const top = world({ sessions: [session({ id: "lead" })], claims, links });
+  expect(toldOf(top, A42)).toEqual(["lead"]);
+
+  const none = world({ sessions: [], claims, links });
+  expect(toldOf(none, A42)).toEqual([]);
 });
 
 it("wants each claimed pull request and each branch once, whatever sessions want them", () => {

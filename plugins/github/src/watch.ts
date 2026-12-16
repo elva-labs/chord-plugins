@@ -24,8 +24,11 @@ import {
   detailOf,
   headerOf,
   rowsOf,
+  startedRowsOf,
+  makerName,
   type Heard,
   type Line,
+  type Started,
   type View,
 } from "./app.js";
 import {
@@ -39,8 +42,13 @@ import {
 } from "./gh.js";
 import {
   branchKey,
+  claimerOf,
+  current,
+  fromStarted,
+  onBranch,
   owned,
   owners,
+  toldOf,
   wanted,
   type Session,
   type World,
@@ -254,7 +262,12 @@ export class Watch {
     }
     const now = this.#clock.now();
     this.#watches.start(id, project, ref, instructions, by, now);
-    if (this.#store.claim(id, key, now, false)) {
+    // One a session it started has stays theirs.
+    const world = this.#world(now);
+    const theirs =
+      fromStarted(world, id).some((one) => one.key === key) ||
+      owners(world, key).some((other) => other !== id);
+    if (!theirs && this.#store.claim(id, key, now, false)) {
       void this.#store.save().catch(() => undefined);
     }
     this.#send(this.#world(now));
@@ -353,42 +366,50 @@ export class Watch {
   }
 
   /** The pull request a tool's `pr` names for a session, without its host
-      when neither `pr` nor the session's pull requests say it. */
+      when neither `pr` nor the pull requests its fold shows say it. The
+      session's own are looked at first, then those of the sessions it
+      started. */
   #resolve(id: string, pr: unknown, watched = false): PullRef | Unplaced {
-    const lines = this.viewOf(id).lines.map((line) => line.pull);
-    const mine: PullRef[] = watched
-      ? this.#watches.watched(id).map(([, kept]) => kept.ref)
-      : lines;
+    const view = this.viewOf(id);
+    const tiers: (PullRef & { state?: string })[][] = watched
+      ? [this.#watches.watched(id).map(([, kept]) => kept.ref)]
+      : [
+          view.lines.map((line) => line.pull),
+          (view.started ?? []).map((line) => line.pull),
+        ];
+    const mine = tiers.flat();
     const named = (ref: PullRef): string => `#${ref.number} in ${repoOf(ref)}`;
     if (isRef(pr)) return pr;
     if (pr === undefined || pr === null || pr === "") {
-      const open = lines.filter((pull) => pull.state === "OPEN");
-      const [only] = open;
-      if (only !== undefined && open.length === 1) return only;
-      if (only === undefined) {
+      for (const tier of tiers) {
+        const open = tier.filter((pull) => pull.state === "OPEN");
+        const [only] = open;
+        if (only === undefined) continue;
+        if (open.length === 1) return only;
         throw new Error(
-          "This session has no open pull request. Name one with pr: its number, owner/repo#number or its address.",
+          `This session has ${open.length} open pull requests, ${listed(open.map(named))}. Name one with pr.`,
         );
       }
       throw new Error(
-        `This session has ${open.length} open pull requests, ${listed(open.map(named))}. Name one with pr.`,
+        "This session has no open pull request. Name one with pr: its number, owner/repo#number or its address.",
       );
     }
     const text = String(pr).trim();
     const number = /^#?(\d+)$/.exec(text);
     if (number !== null) {
       const n = Number(number[1]);
-      const found = mine.filter((ref) => ref.number === n);
-      const [only] = found;
-      if (only !== undefined && found.length === 1) return only;
-      if (only === undefined) {
-        if (!watched) return { number: n, repo: null };
+      for (const tier of tiers) {
+        const found = tier.filter((ref) => ref.number === n);
+        const [only] = found;
+        if (only === undefined) continue;
+        if (found.length === 1) return only;
         throw new Error(
-          `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
+          `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n} or host/owner/repo#${n}.`,
         );
       }
+      if (!watched) return { number: n, repo: null };
       throw new Error(
-        `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n} or host/owner/repo#${n}.`,
+        `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
       );
     }
     const address = pullOfUrl(text);
@@ -487,6 +508,10 @@ export class Watch {
     const before = this.#sessions.get(session.id);
     this.#sessions.set(session.id, session);
     this.#watches.back(session.id);
+    if (this.#linked(session)) {
+      this.#send(this.#world(this.#clock.now()));
+      this.#soon();
+    }
     if (before === undefined || before.cwd !== session.cwd) {
       this.#places.delete(session.cwd);
     }
@@ -501,11 +526,47 @@ export class Watch {
   }
 
   /** A session ended: its fold and mark went with it, and its pull
-      requests are no longer read or told of. */
-  ended(id: string): void {
-    this.#sessions.delete(id);
+      requests are read and told of only for a running session up the
+      chain of those that started it. */
+  ended(id: string, last: Session | null = null): void {
+    const linked = last !== null && this.#linked(last);
+    const was = this.#sessions.delete(id);
     this.#folds.delete(id);
     this.#marks.delete(id);
+    if (was || linked) this.#send(this.#world(this.#clock.now()));
+    if (linked) this.#soon();
+  }
+
+  /**
+   * Keeps which session started this one, and its name and branch. The
+   * sessions a session started follow it when it goes on under a new id:
+   * when the app says it continues another, and when one it started is
+   * told with it as the starter in place of one no longer running.
+   * Answers whether anything kept changed.
+   */
+  #linked(session: Session): boolean {
+    const before = this.#store.links().get(session.id)?.by ?? null;
+    let changed = this.#store.link(
+      session.id,
+      session.startedBy,
+      session.name,
+      session.branch,
+      this.#clock.now(),
+    );
+    const after = this.#store.links().get(session.id)?.by ?? null;
+    if (
+      before !== null &&
+      after !== null &&
+      before !== after &&
+      !this.#sessions.has(before) &&
+      this.#store.follow(before, after)
+    ) {
+      changed = true;
+    }
+    const from = session.continues ?? null;
+    if (from !== null && this.#store.follow(from, session.id)) changed = true;
+    if (changed) void this.#store.save().catch(() => undefined);
+    return changed;
   }
 
   /**
@@ -525,6 +586,8 @@ export class Watch {
         cwd: heard.cwd,
         worktree: false,
         branch: null,
+        startedBy: null,
+        name: null,
       });
     }
     if (words.verb === "create" && heard.ok) await this.#made(heard, words);
@@ -549,6 +612,13 @@ export class Watch {
   viewOf(id: string | null): View {
     if (id === null) return { ...NOTHING, need: this.#need };
     return this.#view(this.#world(this.#clock.now()), id);
+  }
+
+  /** The pull requests a session's fold shows, its own and those of the
+      sessions it started. */
+  shown(id: string | null): Line[] {
+    const view = this.viewOf(id);
+    return [...view.lines, ...(view.started ?? [])];
   }
 
   /** The web address of a pull request a session's fold shows. */
@@ -589,7 +659,7 @@ export class Watch {
   }
 
   #lineOf(id: string | null, key: string | null): Line {
-    const line = this.viewOf(id).lines.find((one) => one.pull.key === key);
+    const line = this.shown(id).find((one) => one.pull.key === key);
     if (line === undefined) {
       throw new Error("that pull request is no longer shown");
     }
@@ -663,6 +733,7 @@ export class Watch {
       places: this.#places,
       pulls: this.#pulls,
       branches: this.#branches,
+      links: this.#store.links(),
       now,
     };
   }
@@ -780,6 +851,23 @@ export class Watch {
     }
     this.#troubles = troubles;
 
+    // A running session in a pull request's own worktree takes it, while
+    // it is still shown, from a session that ended, as one that goes on
+    // from another under a new id does. A session another started keeps what its branch found, so the
+    // starter still shows it once that session has ended.
+    const found = this.#world(now);
+    for (const id of this.#sessions.keys()) {
+      const claims = found.claims.get(id) ?? [];
+      for (const key of onBranch(found, id)) {
+        if (claims.includes(key) || !this.#pulls.has(key)) continue;
+        if (!current(found, key)) continue;
+        const claimer = claimerOf(found, key);
+        if (claimer === null && !found.links.has(id)) continue;
+        if (claimer !== null && this.#sessions.has(claimer)) continue;
+        if (this.#store.claim(id, key, now, true)) saving = true;
+      }
+    }
+
     const world = this.#world(now);
     this.#tell(world, fresh);
     for (const pull of fresh) {
@@ -787,9 +875,7 @@ export class Watch {
       this.#watches.read(pull, this.#viewers.get(pull.host) ?? null);
     }
     this.#prune(world, [...refs.values()], branches);
-    for (const id of this.#sessions.keys()) {
-      if (world.claims.has(id)) this.#store.seen(id, now);
-    }
+    for (const id of this.#sessions.keys()) this.#store.seen(id, now);
     this.#store.prune(now);
     this.#watches.prune(now, this.#sessions.keys());
     if (saving) await this.#store.save().catch(() => undefined);
@@ -901,14 +987,15 @@ export class Watch {
   }
 
   /** Tells each change of a pull request read to the running sessions
-      that own it. */
+      that own it, or to the nearest running one up the chain of those
+      that started the session that made it. */
   #tell(world: World, fresh: Pull[]): void {
     for (const pull of fresh) {
       const viewer = this.#viewers.get(pull.host) ?? null;
       const { seen, lines } = notice(this.#seen.get(pull.key), pull, viewer);
       this.#seen.set(pull.key, seen);
       if (lines.length === 0) continue;
-      for (const id of owners(world, pull.key)) {
+      for (const id of toldOf(world, pull.key)) {
         const session = this.#sessions.get(id);
         if (session === undefined) continue;
         // A watched pull request is told in the conversation instead.
@@ -936,6 +1023,7 @@ export class Watch {
     }
     for (const id of this.#sessions.keys()) {
       for (const key of owned(world, id)) keep.add(key);
+      for (const { key } of fromStarted(world, id)) keep.add(key);
     }
     for (const key of [...this.#pulls.keys()]) {
       if (keep.has(key)) continue;
@@ -956,7 +1044,11 @@ export class Watch {
       if (state !== "MERGED" && state !== "CLOSED") return true;
     }
     for (const id of this.#sessions.keys()) {
-      for (const key of owned(world, id)) {
+      const keys = [
+        ...owned(world, id),
+        ...fromStarted(world, id).map((one) => one.key),
+      ];
+      for (const key of keys) {
         if (this.#pulls.get(key)?.state === "OPEN") return true;
       }
     }
@@ -973,6 +1065,7 @@ export class Watch {
         rowsOf(view),
         detailOf(view),
         headerOf(view),
+        startedRowsOf(view),
       ]);
       if (fold !== (this.#folds.get(id) ?? EMPTY)) {
         this.#folds.set(id, fold);
@@ -993,13 +1086,19 @@ export class Watch {
   /** A session's mark: nothing while it watches a pull request, since it
       is told and acts, but for the tally of an open pull request it does
       not watch when that one has failed. Without a watch, the tally of
-      its pull requests. */
+      its pull requests and those of the sessions it started. */
   #signOf(id: string, view: View): Tally | null {
     if (this.#watches.watched(id).length === 0) {
-      return tallyOf(view.lines.map((line) => line.pull));
+      return tallyOf(
+        view.lines.map((line) => line.pull),
+        (view.started ?? []).map((line) => line.pull),
+      );
     }
     const other = tallyOf(
       view.lines.filter((line) => !line.watch).map((line) => line.pull),
+      (view.started ?? [])
+        .filter((line) => !line.watch)
+        .map((line) => line.pull),
     );
     return other?.state === "failed" ? other : null;
   }
@@ -1008,27 +1107,77 @@ export class Watch {
     const keys = owned(world, id);
     const lines: Line[] = [];
     for (const key of keys) {
-      const pull = this.#pulls.get(key);
-      if (pull === undefined) continue;
-      const kept = this.#watches.of(id, key);
-      lines.push({
-        pull,
-        merge: this.#mergeOf(pull),
-        watch:
-          kept === null
-            ? null
-            : {
-                since: kept.since,
-                by: kept.by,
-                instructions: kept.instructions,
-              },
-      });
+      const line = this.#line(id, key);
+      if (line !== null) lines.push(line);
     }
-    lines.sort(
-      (a, b) =>
-        Number(a.pull.state !== "OPEN") - Number(b.pull.state !== "OPEN"),
-    );
-    return { lines, trouble: this.#troubleOf(world, id, keys), need: null };
+    lines.sort(openFirst);
+    const theirs = fromStarted(world, id);
+    const started: Started[] = [];
+    const makers = new Map<string, Started[]>();
+    for (const { key, by } of theirs) {
+      const line = this.#line(id, key);
+      if (line === null) continue;
+      const link = world.links.get(by);
+      const starter = link?.by ?? id;
+      const one: Started = {
+        ...line,
+        by: {
+          name: world.sessions.get(by)?.name ?? link?.name ?? null,
+          branch: world.sessions.get(by)?.branch ?? link?.branch ?? null,
+          ended: !world.sessions.has(by),
+          through: starter === id ? null : this.#nameOf(world, starter),
+        },
+      };
+      const list = makers.get(by) ?? [];
+      list.push(one);
+      makers.set(by, list);
+    }
+    for (const list of makers.values()) {
+      started.push(
+        ...list.sort(
+          (a, b) => openFirst(a, b) || a.pull.number - b.pull.number,
+        ),
+      );
+    }
+    return {
+      lines,
+      started,
+      trouble: this.#troubleOf(world, id, [
+        ...keys,
+        ...theirs.map((one) => one.key),
+      ]),
+      need: null,
+    };
+  }
+
+  /** How a session is named on a row: its name, else its branch. */
+  #nameOf(world: World, id: string): string {
+    const session = world.sessions.get(id);
+    const link = world.links.get(id);
+    return makerName({
+      name: session?.name ?? link?.name ?? null,
+      branch: session?.branch ?? link?.branch ?? null,
+    });
+  }
+
+  /** A pull request as a session's fold shows it, with the session's
+      watch on it, or null before it was read. */
+  #line(id: string, key: string): Line | null {
+    const pull = this.#pulls.get(key);
+    if (pull === undefined) return null;
+    const kept = this.#watches.of(id, key);
+    return {
+      pull,
+      merge: this.#mergeOf(pull),
+      watch:
+        kept === null
+          ? null
+          : {
+              since: kept.since,
+              by: kept.by,
+              instructions: kept.instructions,
+            },
+    };
   }
 
   #mergeOf(pull: Pull): Line["merge"] {
@@ -1061,6 +1210,11 @@ export class Watch {
     }
     return null;
   }
+}
+
+/** Orders open pull requests before merged and closed ones. */
+function openFirst(a: Line, b: Line): number {
+  return Number(a.pull.state !== "OPEN") - Number(b.pull.state !== "OPEN");
 }
 
 /** Whether a value is a pull request's place already. */
@@ -1116,7 +1270,7 @@ function failing(accounts: unknown): boolean {
 }
 
 /** What an empty fold was sent as, which is what a fold never sent is. */
-const EMPTY = JSON.stringify([[], null, []]);
+const EMPTY = JSON.stringify([[], null, [], []]);
 
 /** What stood in the way of reading a pull request to watch. */
 function lookTrouble(trouble: Trouble): string {
