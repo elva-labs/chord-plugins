@@ -26,6 +26,9 @@ export interface Session {
   /** The session's name, or null when it has none or the app does not
       say. */
   name: string | null;
+  /** The session this one goes on from under a new id, when the app
+      said. */
+  continues?: string | null;
 }
 
 /** Which session started a session, kept after either has ended. */
@@ -88,23 +91,33 @@ export function owned(world: World, id: string): string[] {
     if (!own.includes(key) && current(world, key)) own.push(key);
   };
   for (const key of world.claims.get(id) ?? []) add(key);
+  for (const key of onBranch(world, id)) {
+    const claimer = claimerOf(world, key);
+    if (claimer === null || claimer === id) add(key);
+  }
+  return own;
+}
+
+/** The pull requests whose head is the branch of the worktree the app
+    made for a session, from one of its folder's remotes, whoever claimed
+    them. */
+export function onBranch(world: World, id: string): string[] {
   const session = world.sessions.get(id);
   if (session === undefined || !session.worktree || session.branch === null) {
-    return own;
+    return [];
   }
   const place = world.places.get(session.cwd);
-  if (place === undefined || place === null) return own;
+  if (place === undefined || place === null) return [];
   const from = new Set(place.remotes.map(repoKey));
+  const found: string[] = [];
   for (const key of world.branches.get(branchKey(place.base, session.branch)) ??
     []) {
     const pull = world.pulls.get(key);
     if (pull === undefined || pull.head !== session.branch) continue;
     if (pull.headRepo === null || !from.has(repoKey(pull.headRepo))) continue;
-    const claimer = claimerOf(world, key);
-    if (claimer !== null && claimer !== id) continue;
-    add(key);
+    found.push(key);
   }
-  return own;
+  return found;
 }
 
 /** The sessions a pull request is the own of. */

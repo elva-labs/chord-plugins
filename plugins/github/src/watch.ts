@@ -42,7 +42,9 @@ import {
 } from "./gh.js";
 import {
   branchKey,
+  claimerOf,
   fromStarted,
+  onBranch,
   owned,
   owners,
   toldOf,
@@ -363,42 +365,50 @@ export class Watch {
   }
 
   /** The pull request a tool's `pr` names for a session, without its host
-      when neither `pr` nor the pull requests its fold shows say it. */
+      when neither `pr` nor the pull requests its fold shows say it. The
+      session's own are looked at first, then those of the sessions it
+      started. */
   #resolve(id: string, pr: unknown, watched = false): PullRef | Unplaced {
-    const lines = this.shown(id).map((line) => line.pull);
-    const mine: PullRef[] = watched
-      ? this.#watches.watched(id).map(([, kept]) => kept.ref)
-      : lines;
+    const view = this.viewOf(id);
+    const tiers: (PullRef & { state?: string })[][] = watched
+      ? [this.#watches.watched(id).map(([, kept]) => kept.ref)]
+      : [
+          view.lines.map((line) => line.pull),
+          (view.started ?? []).map((line) => line.pull),
+        ];
+    const mine = tiers.flat();
     const named = (ref: PullRef): string => `#${ref.number} in ${repoOf(ref)}`;
     if (isRef(pr)) return pr;
     if (pr === undefined || pr === null || pr === "") {
-      const open = lines.filter((pull) => pull.state === "OPEN");
-      const [only] = open;
-      if (only !== undefined && open.length === 1) return only;
-      if (only === undefined) {
+      for (const tier of tiers) {
+        const open = tier.filter((pull) => pull.state === "OPEN");
+        const [only] = open;
+        if (only === undefined) continue;
+        if (open.length === 1) return only;
         throw new Error(
-          "This session has no open pull request. Name one with pr: its number, owner/repo#number or its address.",
+          `This session has ${open.length} open pull requests, ${listed(open.map(named))}. Name one with pr.`,
         );
       }
       throw new Error(
-        `This session has ${open.length} open pull requests, ${listed(open.map(named))}. Name one with pr.`,
+        "This session has no open pull request. Name one with pr: its number, owner/repo#number or its address.",
       );
     }
     const text = String(pr).trim();
     const number = /^#?(\d+)$/.exec(text);
     if (number !== null) {
       const n = Number(number[1]);
-      const found = mine.filter((ref) => ref.number === n);
-      const [only] = found;
-      if (only !== undefined && found.length === 1) return only;
-      if (only === undefined) {
-        if (!watched) return { number: n, repo: null };
+      for (const tier of tiers) {
+        const found = tier.filter((ref) => ref.number === n);
+        const [only] = found;
+        if (only === undefined) continue;
+        if (found.length === 1) return only;
         throw new Error(
-          `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
+          `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n} or host/owner/repo#${n}.`,
         );
       }
+      if (!watched) return { number: n, repo: null };
       throw new Error(
-        `#${n} could be ${listed(found.map(named))}. Name it as owner/repo#${n} or host/owner/repo#${n}.`,
+        `This session has no #${n}. Name it as owner/repo#${n} or by its address.`,
       );
     }
     const address = pullOfUrl(text);
@@ -518,23 +528,42 @@ export class Watch {
       requests are read and told of only for a running session up the
       chain of those that started it. */
   ended(id: string, last: Session | null = null): void {
-    if (last !== null) this.#linked(last);
+    const linked = last !== null && this.#linked(last);
     const was = this.#sessions.delete(id);
     this.#folds.delete(id);
     this.#marks.delete(id);
-    if (was) this.#send(this.#world(this.#clock.now()));
+    if (was || linked) this.#send(this.#world(this.#clock.now()));
+    if (linked) this.#soon();
   }
 
-  /** Keeps which session started this one, and its name and branch.
-      Answers whether anything kept changed. */
+  /**
+   * Keeps which session started this one, and its name and branch. The
+   * sessions a session started follow it when it goes on under a new id:
+   * when the app says it continues another, and when one it started is
+   * told with it as the starter in place of one no longer running.
+   * Answers whether anything kept changed.
+   */
   #linked(session: Session): boolean {
-    const changed = this.#store.link(
+    const before = this.#store.links().get(session.id)?.by ?? null;
+    let changed = this.#store.link(
       session.id,
       session.startedBy,
       session.name,
       session.branch,
       this.#clock.now(),
     );
+    const after = this.#store.links().get(session.id)?.by ?? null;
+    if (
+      before !== null &&
+      after !== null &&
+      before !== after &&
+      !this.#sessions.has(before) &&
+      this.#store.follow(before, after)
+    ) {
+      changed = true;
+    }
+    const from = session.continues ?? null;
+    if (from !== null && this.#store.follow(from, session.id)) changed = true;
     if (changed) void this.#store.save().catch(() => undefined);
     return changed;
   }
@@ -821,15 +850,19 @@ export class Watch {
     }
     this.#troubles = troubles;
 
-    // A session another started keeps what its branch found, so the
+    // A running session in a pull request's own worktree takes it from a
+    // session that ended, as one that goes on from another under a new id
+    // does. A session another started keeps what its branch found, so the
     // starter still shows it once that session has ended.
     const found = this.#world(now);
     for (const id of this.#sessions.keys()) {
-      if (!found.links.has(id)) continue;
       const claims = found.claims.get(id) ?? [];
-      for (const key of owned(found, id)) {
+      for (const key of onBranch(found, id)) {
         if (claims.includes(key) || !this.#pulls.has(key)) continue;
-        if (this.#store.claim(id, key, now, false)) saving = true;
+        const claimer = claimerOf(found, key);
+        if (claimer === null && !found.links.has(id)) continue;
+        if (claimer !== null && this.#sessions.has(claimer)) continue;
+        if (this.#store.claim(id, key, now, true)) saving = true;
       }
     }
 

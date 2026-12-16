@@ -217,3 +217,10 @@ it("lets go of a link once its session is unseen for a month", () => {
   store.prune(NOW + 2 * KEPT_SESSION_MS);
   expect(store.links().size).toBe(0);
 });
+
+it("keeps a link's branch when a line tells none", () => {
+  const store = new Store("/nowhere/sessions.json");
+  store.link("child", "lead", "Child", "fix-flaky", 0);
+  expect(store.link("child", null, "Child", null, 1)).toBe(false);
+  expect(store.links().get("child")?.branch).toBe("fix-flaky");
+});

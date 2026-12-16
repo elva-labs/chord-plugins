@@ -423,13 +423,13 @@ it("marks a session's row with its open pull requests, tinted by the worst", () 
   ).toBe("2 pull requests, a failing check");
   expect(
     tallyOf([pull()], [pull({ number: 51, checks: [fail("test")] })])?.label,
-  ).toBe("2 pull requests, 1 from sessions it started: a failing check");
+  ).toBe("2 open pull requests, 1 from sessions it started: a failing check");
   expect(
     tallyOf([pull({ state: "MERGED" })], [pull(), pull({ number: 52 })]),
   ).toEqual({
     count: 2,
     state: "ok",
-    label: "2 pull requests, all from sessions it started: all well",
+    label: "2 open pull requests, all from sessions it started: all well",
   });
 
   expect(markOf(null)).toBeNull();
@@ -516,6 +516,7 @@ it("reads a session as the app tells it", () => {
       branch: null,
       startedBy: null,
       name: null,
+      continues: null,
     },
   });
   expect(
@@ -538,8 +539,10 @@ it("reads a session as the app tells it", () => {
       branch: "retry-upload",
       startedBy: "lead",
       name: "Author: jitter",
+      continues: null,
     },
   });
+  expect(told({ continues: "s0" })?.session.continues).toBe("s0");
   expect(told({ name: null })?.session.name).toBeNull();
   expect(told({ name: "" })?.session.name).toBeNull();
   expect(told({ startedBy: "" })?.session.startedBy).toBeNull();

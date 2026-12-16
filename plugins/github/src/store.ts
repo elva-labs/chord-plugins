@@ -160,7 +160,8 @@ export class Store {
    * Notes what the app told of a session: the session that started it,
    * when it said, and its name and branch. A session the app names no
    * starter for keeps the one it had, since the app forgets a starter it
-   * no longer knows. Answers whether anything kept changed.
+   * no longer knows, and one told without a branch keeps the branch it
+   * had. Answers whether anything kept changed.
    */
   link(
     id: string,
@@ -178,6 +179,7 @@ export class Store {
       return true;
     }
     had.seen = now;
+    branch ??= had.branch;
     if (
       (by === null || had.by === by) &&
       had.name === name &&
@@ -189,6 +191,19 @@ export class Store {
     had.name = name;
     had.branch = branch;
     return true;
+  }
+
+  /** Moves the sessions one session started to another that goes on from
+      it under a new id. Answers whether anything changed. */
+  follow(from: string, to: string): boolean {
+    if (from === to) return false;
+    let changed = false;
+    for (const [id, link] of this.#links) {
+      if (link.by !== from || id === to) continue;
+      link.by = to;
+      changed = true;
+    }
+    return changed;
   }
 
   /** Notes when a claimed pull request was merged or closed, or that it

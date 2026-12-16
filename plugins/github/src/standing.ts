@@ -153,7 +153,9 @@ export function tallyOf(pulls: Pull[], started: Pull[] = []): Tally | null {
         : state === "busy"
           ? "checks running"
           : "all well";
-  const noun = open.length === 1 ? "pull request" : "pull requests";
+  const noun =
+    (theirs === 0 ? "" : "open ") +
+    (open.length === 1 ? "pull request" : "pull requests");
   const from =
     theirs === 0
       ? ""

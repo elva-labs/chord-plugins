@@ -120,6 +120,9 @@ export interface SessionEvent {
       Told again when the name changes. An app that does not send names
       leaves it out. */
   name?: string | null;
+  /** The session this one goes on from, on the lines of a session
+      continued from another's notes under a new id. */
+  continues?: string;
   /** The ref the plugin gave the start that began this session, on the
       lines of its own sessions only and kept across resumes. */
   ref?: string;

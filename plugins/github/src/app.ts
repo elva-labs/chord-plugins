@@ -76,6 +76,7 @@ export function sessionOf(
       branch: worktree ? filled(event.branch) : null,
       startedBy: filled(event.startedBy),
       name: filled(event.name),
+      continues: filled(event.continues),
     },
   };
 }

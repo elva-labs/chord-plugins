@@ -731,7 +731,7 @@ it("shows a starter the pull requests of the sessions it started, at any depth, 
   expect(mark).toEqual({
     count: 3,
     state: "ok",
-    label: "3 pull requests, 2 from sessions it started: all well",
+    label: "3 open pull requests, 2 from sessions it started: all well",
   });
   expect(at.watch.urlOf("lead", FIXER)).toBe(
     "https://github.com/orbit/api/pull/53",
@@ -827,6 +827,103 @@ it("watches a started session's pull request for the starter, and leaves it the 
   expect(at.store.claims().get("jitter")).toEqual([JITTER]);
   expect(at.store.claims().get("lead")).toEqual([KEY]);
   expect(at.watch.viewOf("lead").started?.[0]?.watch).not.toBeNull();
+});
+
+it("gives a worktree's pull request to the session that goes on there under a new id", async () => {
+  const hub = new Hub([
+    { number: 42 },
+    { number: 51 },
+    { number: 53, headRefName: "fix-flaky" },
+  ]);
+  const at = watching(hub);
+  await family(at);
+  expect(at.store.claims().get("fixer")).toEqual([FIXER]);
+
+  at.watch.ended("fixer");
+  await tell(
+    at,
+    session({
+      id: "fixer-2",
+      startedBy: "jitter",
+      cwd: "/srv/orbit/.worktrees/fix-flaky",
+      worktree: true,
+      branch: "fix-flaky",
+    }),
+  );
+
+  expect(at.store.claims().get("fixer")).toBeUndefined();
+  expect(keysOf(at.watch.viewOf("fixer-2").lines)).toEqual([FIXER]);
+  const row = at.watch
+    .viewOf("lead")
+    .started?.find((one) => one.pull.key === FIXER);
+  expect(row?.by.ended).toBe(false);
+});
+
+it("draws and reads for a starter when a session it started is first told as it ends", async () => {
+  const hub = new Hub([{ number: 42 }, { number: 51 }, { number: 57 }]);
+  const at = watching(hub);
+  await family(at);
+  const late = pullKey({ ...REPO, number: 57 });
+  at.store.claim("late", late, at.clock.now(), true);
+  const folds = at.folds.length;
+
+  at.watch.ended("late", session({ id: "late", startedBy: "lead" }));
+  await at.clock.move(SETTLE_MS);
+
+  expect(at.folds.slice(folds)).toContain("lead");
+  expect(keysOf(at.watch.viewOf("lead").started)).toContain(late);
+});
+
+it("moves the sessions a starter stopped to its new id when it goes on from its notes", async () => {
+  const hub = new Hub([
+    { number: 42 },
+    { number: 51 },
+    { number: 53, headRefName: "fix-flaky" },
+    { number: 57 },
+  ]);
+  const at = watching(hub);
+  await family(at);
+  const doc = pullKey({ ...REPO, number: 57 });
+  await tell(at, session({ id: "doc", startedBy: "lead" }));
+  await at.watch.heard(created("doc", "https://github.com/orbit/api/pull/57"));
+  at.watch.ended("doc", session({ id: "doc", startedBy: "lead" }));
+  at.watch.ended("lead");
+
+  // A session it started that runs is told again with the new id.
+  await tell(
+    at,
+    session({ id: "lead-2", name: "Lead" }),
+    session({ id: "jitter", startedBy: "lead-2", name: "Author: jitter" }),
+  );
+  expect(keysOf(at.watch.viewOf("lead-2").started)).toEqual([
+    JITTER,
+    FIXER,
+    doc,
+  ]);
+
+  // The app says which session one goes on from.
+  at.watch.ended("lead-2");
+  at.watch.ended("jitter", session({ id: "jitter", startedBy: "lead-2" }));
+  await tell(at, session({ id: "lead-3", continues: "lead-2" }));
+  expect(keysOf(at.watch.viewOf("lead-3").started)).toEqual([
+    JITTER,
+    FIXER,
+    doc,
+  ]);
+});
+
+it("watches the session's own only open pull request before those of the sessions it started", async () => {
+  const hub = new Hub([{ number: 42 }, { number: 51 }, { number: 53 }]);
+  const at = watching(hub);
+  await family(at);
+  await at.watch.heard(
+    created("fixer", "https://github.com/orbit/api/pull/53"),
+  );
+
+  const own = await at.watch.watchPull("jitter", PROJECT, null, null, "agent");
+  expect(own.number).toBe(51);
+  const lone = await at.watch.watchPull("lead", PROJECT, "", null, "agent");
+  expect(lone.number).toBe(42);
 });
 
 /** What GitHub answers for a repository that was deleted, and for one the

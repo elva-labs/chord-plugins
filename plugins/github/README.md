@@ -89,8 +89,14 @@ the one that started that one, show it in their group as above, from the
 `startedBy` the app tells, kept on disk so it outlasts the session that
 was started. A started session whose worktree's branch found a pull
 request claims it once it is read, so it stays with its starter after
-the session ends. When a starter goes on from its notes under a new id,
-the app tells its sessions again with the new one.
+the session ends. A running session in a pull request's own worktree
+takes it from a session that has ended, so one that goes on from its
+notes under a new id keeps its pull requests. When a starter goes on that
+way, the sessions it started follow it to the new id, those it stopped
+included: the plugin moves them when the app says, with `continues` on
+the new session's line, which session it goes on from, and when a session
+it started is told again with the new id as its starter in place of one
+that no longer runs.
 
 ## Watching a pull request
 
@@ -102,7 +108,8 @@ tells. Falling behind the base is not told.
 
 - **The agent** starts one with the `watch` tool (`github_watch`), giving
   `pr` as a number, `owner/repo#number`, `host/owner/repo#number` or an
-  address, or nothing for the session's only open pull request, and the
+  address, or nothing for the session's only open pull request, else the
+  only open one of the sessions it started, and the
   `instructions` the prompter gave. `stop: true` ends it. A call without a session is refused, and
   so is a pull request GitHub does not have, with what `gh` said. The tool
   says it only reads, starting and stopping alike, as it changes nothing
@@ -118,7 +125,10 @@ tells. Falling behind the base is not told.
 one, `owner/repo#number` is on the host of a pull request the session has
 in that repository, else the host of the session's checkout, else the only
 host `gh` is signed in to, else github.com. Only that host is asked, and the
-refusal names it. A number the session has no pull request for is in the
+refusal names it. A number is looked for among the session's own pull
+requests first, then among those of the sessions it started, and refused
+as ambiguous only when it matches more than one of the same kind. A
+number the session has no pull request for is in the
 repository of its checkout, the base one in a fork. Stopping a watch goes by
 what is watched.
 
@@ -164,8 +174,10 @@ full state, colours and words, including that a pull request is watched.
 On a session with no watch, the pull-request icon on the session's row, with how many of its pull
 requests are open, and of those of the sessions it started, tinted by the
 worst of their states. Hovering says how many, how many of them came from
-sessions it started, and why: a failing check, changes requested, waiting
-on review, checks running, or all well. It goes when none is open.
+sessions it started, as in "3 open pull requests, 2 from sessions it
+started: a failing check", and why: a failing check, changes requested,
+waiting on review, checks running, or all well. It goes when none is
+open.
 
 ## The lines on the row
 
