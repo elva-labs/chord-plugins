@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { answer, node, search } from "./fake.test-helper.js";
 import { serve } from "./serve.js";
 import { HOME } from "./store.js";
@@ -606,27 +606,38 @@ it("watches a pull request for the agent's session through its tool, tells the s
     session: "s1",
   });
 
-  // The watches are written behind the lines the app is sent.
-  await vi.waitFor(async () => {
-    const kept = JSON.parse(
-      await readFile(
-        join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
-        "utf8",
-      ),
-    );
-    expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
-      by: "agent",
-      instructions: "Fix failing checks.",
-    });
+  // The watches are written behind the lines the app is sent, and every
+  // write is done once the plugin ends.
+  app.send({ type: "stop" });
+  await done;
+  const kept = JSON.parse(
+    await readFile(
+      join(dir, ".agent-workbench", "plugins", "github", "watches.json"),
+      "utf8",
+    ),
+  );
+  expect(kept.sessions.s1.pulls["github.com/orbit/api#42"]).toMatchObject({
+    by: "agent",
+    instructions: "Fix failing checks.",
   });
 
-  tool("c2", { stop: true });
-  expect((await app.find((line) => line.id === "c2")).line.content).toBe(
+  // A plugin started again has the watch, and stops it.
+  const next = streams();
+  const ended = serve({ input: next.input, output: next.output });
+  next.send({
+    type: "tool",
+    id: "c2",
+    name: "watch",
+    arguments: { stop: true },
+    project: PROJECT,
+    session: "s1",
+  });
+  expect((await next.find((line) => line.id === "c2")).line.content).toBe(
     "Stopped watching #42 in orbit/api. Nothing more is told of it.",
   );
 
-  app.send({ type: "stop" });
-  await done;
+  next.send({ type: "stop" });
+  await ended;
 });
 
 it("watches a pull request from its row with the instructions asked, and stops from the row", async () => {
