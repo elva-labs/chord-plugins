@@ -34,7 +34,10 @@ export type Trouble =
   | { kind: "failed"; host: string; text: string }
   /** GitHub cannot find the repository, `owner/name`: it was deleted, or
       the account gh uses cannot see it. */
-  | { kind: "gone"; host: string; repo: string };
+  | { kind: "gone"; host: string; repo: string }
+  /** git could not list a folder's remotes, so which host and repository
+      it is a checkout of is unknown. */
+  | { kind: "unread"; folder: string; text: string };
 
 /** What gh needs on this machine before the plugin can read anything: gh
     itself, or a sign-in. */

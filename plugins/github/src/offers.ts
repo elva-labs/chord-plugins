@@ -122,7 +122,8 @@ export interface MineRow {
   summary: string;
 }
 
-/** What stands in the way on one host, in a few words. */
+/** What stands in the way on one host, in a few words. The host is empty
+    for what stands in the way of knowing a folder's host. */
 export interface HostTrouble {
   host: string;
   text: string;
@@ -196,6 +197,8 @@ export class Offers {
   /** The open projects, in the order the app told them. */
   readonly #projects: string[] = [];
   readonly #places = new Map<string, Place | null>();
+  /** Why git could not list a project's remotes, by project. */
+  readonly #unread = new Map<string, string>();
   readonly #hosts = new Map<string, Host>();
   /** The projects whose page has been opened. */
   readonly #opened = new Set<string>();
@@ -273,6 +276,7 @@ export class Offers {
     const at = this.#projects.indexOf(project);
     if (at !== -1) this.#projects.splice(at, 1);
     this.#places.delete(project);
+    this.#unread.delete(project);
     this.#pages.delete(project);
     this.#opened.delete(project);
   }
@@ -449,7 +453,7 @@ export class Offers {
     }
     return {
       updated: this.#updated,
-      troubles: this.#troubles(),
+      troubles: this.#troubles(project),
       rows: this.asks().map((ask) => this.#rowOf(ask, project)),
       mine: this.#mine(),
       chips: { none: this.chipsOf(project, null).map(shownAs), sessions },
@@ -632,9 +636,16 @@ export class Offers {
     return null;
   }
 
-  /** What stands in the way on each host, once a host, the search of
+  /** The projects whose remotes git could not list, the page's own first,
+      then what stands in the way on each host, once a host, the search of
       the reviews asked first. */
-  #troubles(): HostTrouble[] {
+  #troubles(page: string): HostTrouble[] {
+    const unread = [...this.#unread]
+      .sort(([a], [b]) => Number(b === page) - Number(a === page))
+      .map(([folder, text]) => ({
+        host: "",
+        text: troubleText({ kind: "unread", folder, text }),
+      }));
     const troubles = new Map<string, string>();
     const add = (trouble: Trouble | null, host: string): void => {
       if (trouble !== null && !troubles.has(host)) {
@@ -643,7 +654,10 @@ export class Offers {
     };
     for (const [host, one] of this.#hosts) add(one.trouble, host);
     for (const [key, own] of this.#own) add(own.trouble, hostOfOwn(key));
-    return [...troubles].map(([host, text]) => ({ host, text }));
+    return [
+      ...unread,
+      ...[...troubles].map(([host, text]) => ({ host, text })),
+    ];
   }
 
   #now(): number {
@@ -738,7 +752,7 @@ export class Offers {
       .map((host) => this.#pauses.until(host, now))
       .filter((until): until is number => until !== null);
     return {
-      watching: hosts.size > 0,
+      watching: hosts.size > 0 || this.#unread.size > 0,
       changed,
       wake: ends.length === 0 ? null : Math.min(...ends),
     };
@@ -847,18 +861,28 @@ export class Offers {
     this.#out.data(project, data);
   }
 
-  /** Reads the repository of every open project not read yet, and of
-      every one after a Refresh. What was read before stands until then. */
+  /** Reads the repository of every open project not read yet, or that git
+      could not list, and of every one after a Refresh. What was read before
+      stands until git answers again. */
   async #placeAll(): Promise<void> {
     const every = this.#replace;
     this.#replace = false;
     await Promise.all(
       this.#projects
-        .filter((project) => every || !this.#places.has(project))
+        .filter(
+          (project) =>
+            every || !this.#places.has(project) || this.#unread.has(project),
+        )
         .map(async (project) => {
-          const listing = await this.#remotes(project).catch(() => "");
-          if (!this.#projects.includes(project)) return;
-          this.#places.set(project, placeOf(listing));
+          try {
+            const listing = await this.#remotes(project);
+            if (!this.#projects.includes(project)) return;
+            this.#places.set(project, placeOf(listing));
+            this.#unread.delete(project);
+          } catch (error) {
+            if (!this.#projects.includes(project)) return;
+            this.#unread.set(project, (error as Error).message);
+          }
         }),
     );
   }
@@ -998,6 +1022,8 @@ function failed(host: string) {
 /** What stands in the way of a search, in a few words. */
 export function troubleText(trouble: Trouble): string {
   switch (trouble.kind) {
+    case "unread":
+      return `Could not read the git remotes in ${trouble.folder}: ${trouble.text}.`;
     case "missing":
       return "gh is not on the PATH.";
     case "signed-out":

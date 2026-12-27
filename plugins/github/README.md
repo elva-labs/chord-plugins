@@ -309,7 +309,12 @@ as `--hostname` or `GH_HOST`. A branch is only looked up on a host `gh auth
 status` lists, so a remote on a host you never signed in to costs nothing.
 What `gh auth status` said holds for ten minutes, so signing in to a host
 is noticed within that while something is being read, or at once on
-Refresh. While a worktree's remote is
+Refresh.
+
+A folder that is not a git checkout has no host. When `git` fails or takes
+more than ten seconds in one that may be, the sessions in that worktree and
+the page say why, a short form given to `watch` there is refused, and the
+remotes are read again later. While a worktree's remote is
 on a host `gh` is not signed in to, it is asked again every ten minutes, at
 most three times, and then not until Refresh.
 
