@@ -131,10 +131,13 @@ function watching(
   const looked: string[] = [];
   const watches = new Watches(clock, join(dir, "watches.json"));
   kept.push(watches);
+  /** Why git fails to list any folder's remotes, while it does. */
+  const git: { broken: string | null } = { broken: null };
   const watch = new Watch({
     gh,
     remotes: async (cwd) => {
       looked.push(cwd);
+      if (git.broken !== null) throw new Error(git.broken);
       return listing;
     },
     store,
@@ -153,6 +156,9 @@ function watching(
   const reads = () => gh.calls.filter((call) => call.args[0] === "api");
   const detail = (id: string) => detailOf(watch.viewOf(id));
   return {
+    set broken(why: string | null) {
+      git.broken = why;
+    },
     hub,
     watch,
     gh,
@@ -1633,6 +1639,41 @@ it("takes a short form to be on the host of the session's checkout, reading its 
   });
   expect(at.looked).toEqual([PROJECT]);
   expect(at.gh.calls.filter((call) => call.args[0] === "auth")).toEqual([]);
+});
+
+it("says git could not read the checkout rather than choosing a host or finding no number, and reads again once it can", async () => {
+  const hub = new Hub([INFRA]);
+  const at = watching(hub, AT_GHE);
+  at.broken = "git gave no answer within 10 seconds";
+  await tell(at, session({ id: "ada" }));
+
+  for (const [pr, tag] of [
+    ["platform/infra#9", "platform/infra#9"],
+    [9, "#9"],
+  ] as const) {
+    await expect(watchIt(at, pr)).rejects.toThrow(
+      `Could not watch ${tag}: could not read the git remotes in ${PROJECT}: git gave no answer within 10 seconds. Nothing is watched. Try again, or name it as host/owner/repo#9 or by its address.`,
+    );
+  }
+  expect(at.reads()).toEqual([]);
+
+  at.broken = null;
+  expect(await watchIt(at, 9)).toEqual({ ...GHE, number: 9 });
+});
+
+it("says on a made worktree's fold that git could not read its remotes, until it can", async () => {
+  const at = watching(new Hub(), AT_GHE);
+  at.broken = "git said fatal: bad config line 1";
+  await tell(at, session({ id: "ada", worktree: true, branch: "retry" }));
+
+  expect(at.detail("ada")).toBe(
+    `Could not read the git remotes in ${PROJECT}: git said fatal: bad config line 1.`,
+  );
+  expect(at.clock.next).not.toBeNull();
+
+  at.broken = null;
+  await at.watch.refresh();
+  expect(at.detail("ada")).toBeNull();
 });
 
 it("takes a plain number the session does not have to be in its checkout's repository, the base one of a fork", async () => {

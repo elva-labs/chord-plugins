@@ -676,15 +676,16 @@ const SCRIPT = `
     return node;
   }
 
-  // The first trouble on a host one of the chips is on, or on any host
-  // when there are none, since only then is something on the page missing.
+  // The first trouble on a host one of the chips is on, on any host when
+  // there are none, or on no host known, since only then is something on the
+  // page missing.
   function troubleOf(list) {
     var troubles = shown && Array.isArray(shown.troubles) ? shown.troubles : [];
     var hosts = list.map(hostOf);
     for (var at = 0; at < troubles.length; at++) {
       var one = troubles[at];
       if (!one || typeof one.text !== "string") continue;
-      if (hosts.length === 0 || hosts.indexOf(lower(one.host)) !== -1) return one.text;
+      if (!one.host || hosts.length === 0 || hosts.indexOf(lower(one.host)) !== -1) return one.text;
     }
     return "";
   }

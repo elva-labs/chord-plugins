@@ -540,6 +540,8 @@ export function detailOf(view: View): string | null {
   const trouble = view.trouble;
   if (trouble === null) return null;
   switch (trouble.kind) {
+    case "unread":
+      return `Could not read the git remotes in ${trouble.folder}: ${trouble.text}.`;
     case "missing":
       return "gh is not on the PATH. Install the GitHub CLI (cli.github.com), then Try again.";
     case "signed-out":

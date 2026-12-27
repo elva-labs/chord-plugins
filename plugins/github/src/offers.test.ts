@@ -72,6 +72,7 @@ function offers(asked: {
   mineTrouble?: string;
   remaining?: number;
   authFails?: boolean;
+  broken?: string;
   /** The repositories each session opened pull requests in. */
   owned?: Record<string, Repo[]>;
 }) {
@@ -118,14 +119,16 @@ function offers(asked: {
     reviews,
     chosen,
     owned: (session) => asked.owned?.[session] ?? [],
-    remotes: async (cwd) =>
-      cwd === API || cwd === HOTFIX
+    remotes: async (cwd) => {
+      if (asked.broken !== undefined) throw new Error(asked.broken);
+      return cwd === API || cwd === HOTFIX
         ? "remote.origin.url git@github.com:orbit/api.git\n"
         : cwd === WEB
           ? "remote.origin.url git@github.com:orbit/web.git\n"
           : cwd === GHE
             ? "remote.origin.url git@ghe.corp.example:pay/ledger.git\n"
-            : "",
+            : "";
+    },
     out: {
       notify: (project, text, target) =>
         said.notes.push({ project, text, target }),
@@ -869,6 +872,33 @@ it("keeps what gh last said of its hosts while it cannot say, and withdraws the 
   await o.refresh();
   expect(said.offers).toEqual([API]);
   expect(await o.offered(API)).toBe(false);
+});
+
+it("says on the page that git could not list a project's remotes, keeping what was read before", async () => {
+  const asked: { nodes: Sought[]; broken?: string } = {
+    nodes: [{ number: 42 }],
+  };
+  const { offers: o, said } = offers(asked);
+  const why = {
+    host: "",
+    text: `Could not read the git remotes in ${API}: git gave no answer within 10 seconds.`,
+  };
+  await o.start();
+  asked.broken = "git gave no answer within 10 seconds";
+  await o.opened(API);
+  o.show(API);
+  await settle();
+  expect(said.pages.get(API)?.troubles).toEqual([why]);
+
+  delete asked.broken;
+  await o.refresh();
+  expect(said.pages.get(API)?.troubles).toEqual([]);
+  expect(said.pages.get(API)?.rows).toHaveLength(1);
+
+  asked.broken = "git gave no answer within 10 seconds";
+  await o.refresh();
+  expect(said.pages.get(API)?.troubles).toEqual([why]);
+  expect(said.pages.get(API)?.rows).toHaveLength(1);
 });
 
 it("keeps the project's repository as a chip while a Refresh reads the remotes again", async () => {

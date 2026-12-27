@@ -6,6 +6,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { repoKey, repoOfRemote, type Repo } from "./address.js";
 
 /** A folder's repository, and every repository its remotes point at. */
@@ -15,19 +16,73 @@ export interface Place {
 }
 
 /** Reads a folder's remotes as `git config --get-regexp` lists them, or
-    answers with nothing for a folder that is not a checkout. */
+    answers with nothing for a folder that is not a checkout. It throws
+    when git could not tell, saying why in a few words. */
 export type Remotes = (cwd: string) => Promise<string>;
 
-/** Asks git in the folder. */
-export const remotes: Remotes = (cwd) =>
-  new Promise((resolve) => {
-    execFile(
-      "git",
-      ["config", "--get-regexp", "^remote\\."],
-      { cwd, timeout: 10_000, windowsHide: true },
-      (error, stdout) => resolve(error === null ? stdout : ""),
-    );
-  });
+/** How long git may take to list a folder's remotes. */
+export const GIT_MS = 10_000;
+
+/** How much of what git said goes in why it failed. */
+const SAID = 300;
+
+/** Asks git in the folder, giving it `timeoutMs` to answer. */
+export function reader(timeoutMs: number): Remotes {
+  return (cwd) =>
+    new Promise((resolve, reject) => {
+      if (!existsSync(cwd)) {
+        resolve("");
+        return;
+      }
+      execFile(
+        "git",
+        ["config", "--get-regexp", "^remote\\."],
+        {
+          cwd,
+          // What git says is read below, so it says it in English.
+          env: { ...process.env, LC_ALL: "C" },
+          timeout: timeoutMs,
+          windowsHide: true,
+        },
+        (error, stdout, stderr) => {
+          if (error === null) {
+            resolve(stdout);
+            return;
+          }
+          // git ends with 1 when no key matches, in a checkout or not.
+          const code = (error as { code?: unknown }).code;
+          if (code === 1 || /not a git repository/i.test(stderr)) {
+            resolve("");
+            return;
+          }
+          reject(new Error(why(error, stderr, timeoutMs)));
+        },
+      );
+    });
+}
+
+/** git as the plugin runs it. */
+export const remotes: Remotes = reader(GIT_MS);
+
+/** Why git did not list the remotes, as one line. */
+function why(error: Error, stderr: string, timeoutMs: number): string {
+  const { code, killed, signal } = error as {
+    code?: unknown;
+    killed?: unknown;
+    signal?: unknown;
+  };
+  if (code === "ENOENT") return "git is not on the PATH";
+  if (killed === true) {
+    const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+    return `git gave no answer within ${seconds} second${seconds === 1 ? "" : "s"}`;
+  }
+  if (typeof signal === "string") return `git was ended by ${signal}`;
+  const text = stderr.split(/\s+/).filter(Boolean).join(" ");
+  if (text === "") return "git failed and said nothing";
+  const short =
+    text.length > SAID ? `${text.slice(0, SAID).trimEnd()}...` : text;
+  return `git said ${short.replace(/\.$/, "")}`;
+}
 
 const ORDER = ["upstream", "github", "origin"];
 

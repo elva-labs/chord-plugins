@@ -707,6 +707,29 @@ it("watches a pull request from its row with the instructions asked, and stops f
   await done;
 });
 
+/** How long one step of a test may wait, long enough for a machine that
+    is slow to start processes. */
+const STEP_MS = 30_000;
+
+/** What the work answers, or a failure naming the step still waited for. */
+async function within<T>(step: string, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(`Waited ${STEP_MS / 1000} seconds in vain for ${step}`),
+        ),
+      STEP_MS,
+    );
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 it("watches a short form on the host of the session's checkout, else gh's only one, else github.com", async () => {
   const ghe = "ghe.corp.example";
   const checkout = join(dir, "checkout");
@@ -724,7 +747,10 @@ it("watches a short form on the host of the session's checkout, else gh's only o
   await answers([{ name: "lint" }]);
   const app = streams();
   const done = serve({ input: app.input, output: app.output });
-  await app.find(() => true);
+  await within(
+    "the plugin's hello",
+    app.find(() => true),
+  );
 
   /** Has a session in a folder watch a pull request by this `pr`, and
       answers with what the tool said. */
@@ -746,22 +772,26 @@ it("watches a short form on the host of the session's checkout, else gh's only o
       project: PROJECT,
       session,
     });
-    return (await app.find((line) => line.id === id)).line;
+    const { line } = await within(
+      `the watch tool's answer to session ${session}`,
+      app.find((line) => line.id === id),
+    );
+    return line.content ?? line.error;
   };
 
-  expect((await watch("s1", checkout, "orbit/api#42")).content).toContain(
+  expect(await watch("s1", checkout, "orbit/api#42")).toContain(
     `Watching #42 in ${ghe}/orbit/api.`,
   );
-  expect((await watch("s2", checkout, 42)).content).toContain(
+  expect(await watch("s2", checkout, 42)).toContain(
     `Watching #42 in ${ghe}/orbit/api.`,
   );
-  expect((await watch("s3", bare, "orbit/api#42")).content).toContain(
+  expect(await watch("s3", bare, "orbit/api#42")).toContain(
     "Watching #42 in orbit/api.",
   );
 
   app.send({ type: "stop" });
-  await done;
-});
+  await within("the plugin to end after stop", done);
+}, 180_000);
 
 it("watches a short form on the only host gh is signed in to when the folder is no checkout", async () => {
   await writeFile(join(dir, "auth.json"), '{"hosts":{"ghe.corp.example":[]}}');

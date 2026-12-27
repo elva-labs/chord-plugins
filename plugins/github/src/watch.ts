@@ -151,6 +151,9 @@ export class Watch {
   /** The sessions running. */
   readonly #sessions = new Map<string, Session>();
   readonly #places = new Map<string, Place | null>();
+  /** Why git could not list the remotes of a made worktree's folder at the
+      last read, by folder. */
+  #unread = new Map<string, string>();
   readonly #pulls = new Map<string, Pull>();
   readonly #branches = new Map<string, string[]>();
   readonly #rights = new Map<string, Rights>();
@@ -448,7 +451,17 @@ export class Watch {
   async #placed(id: string, named: Unplaced): Promise<PullRef> {
     const { number, repo } = named;
     const cwd = this.#sessions.get(id)?.cwd;
-    const place = cwd === undefined ? null : await this.#place(cwd);
+    let place: Place | null = null;
+    try {
+      if (cwd !== undefined) place = await this.#place(cwd);
+    } catch (error) {
+      const tag =
+        repo === null ? `#${number}` : `${repo.owner}/${repo.name}#${number}`;
+      throw new Error(
+        `Could not watch ${tag}: could not read the git remotes in ${cwd}: ${(error as Error).message}. Nothing is watched. Try again, or name it as host/owner/repo#${number} or by its address.`,
+        { cause: error },
+      );
+    }
     if (repo === null) {
       if (place !== null) return { ...place.base, number };
       throw new Error(
@@ -945,15 +958,25 @@ export class Watch {
       if (!session.worktree || session.branch === null) continue;
       if (!this.#places.has(session.cwd)) folders.add(session.cwd);
     }
-    await Promise.all([...folders].map((cwd) => this.#place(cwd)));
+    const unread = new Map<string, string>();
+    await Promise.all(
+      [...folders].map((cwd) =>
+        this.#place(cwd).catch((error: unknown) => {
+          unread.set(cwd, (error as Error).message);
+        }),
+      ),
+    );
+    this.#unread = unread;
   }
 
-  /** The repository a folder is a checkout of, read once. */
+  /** The repository a folder is a checkout of, read once. A read that
+      fails is not kept, so the folder is asked again. */
   async #place(cwd: string): Promise<Place | null> {
     let place = this.#places.get(cwd);
     if (place === undefined) {
-      place = placeOf(await this.#remotes(cwd).catch(() => ""));
+      place = placeOf(await this.#remotes(cwd));
       this.#places.set(cwd, place);
+      this.#unread.delete(cwd);
     }
     return place;
   }
@@ -1033,9 +1056,10 @@ export class Watch {
     }
   }
 
-  /** Whether an open pull request is shown, or a repository failed in a
-      way a later read may get past. */
+  /** Whether an open pull request is shown, or a repository or a folder's
+      remotes failed to read in a way a later read may get past. */
   #watching(world: World, troubles: Map<string, Trouble>): boolean {
+    if (this.#unread.size > 0) return true;
     for (const trouble of troubles.values()) {
       if (trouble.kind === "failed") return true;
     }
@@ -1199,6 +1223,10 @@ export class Watch {
     }
     const session = world.sessions.get(id);
     if (session?.worktree === true && session.branch !== null) {
+      const text = this.#unread.get(session.cwd);
+      if (text !== undefined) {
+        return { kind: "unread", folder: session.cwd, text };
+      }
       const place = world.places.get(session.cwd);
       if (place !== undefined && place !== null) {
         repos.add(repoKey(place.base));
@@ -1275,6 +1303,8 @@ const EMPTY = JSON.stringify([[], null, [], []]);
 /** What stood in the way of reading a pull request to watch. */
 function lookTrouble(trouble: Trouble): string {
   switch (trouble.kind) {
+    case "unread":
+      return `${trouble.text}.`;
     case "missing":
       return "gh is not on the PATH.";
     case "signed-out":
