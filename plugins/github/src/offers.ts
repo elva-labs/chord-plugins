@@ -253,9 +253,10 @@ export class Offers {
     ]);
   }
 
-  /** Resolves once the reviews' and the choices' writes on their way are
-      done. */
+  /** Resolves once a read already running, and the reviews' and the
+      choices' writes on their way, are done. */
   async written(): Promise<void> {
+    await this.schedule.settled();
     await Promise.all([this.#reviews.written(), this.#chosen.written()]);
   }
 
