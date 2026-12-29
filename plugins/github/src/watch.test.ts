@@ -106,11 +106,16 @@ class Hub {
 }
 
 const made: string[] = [];
-const kept: Watches[] = [];
+const open: Watch[] = [];
 
 afterEach(async () => {
-  // A write on its way finishes before its folder goes.
-  await Promise.all(kept.splice(0).map((one) => one.save()));
+  // A read or a write on its way finishes before its folder goes.
+  await Promise.all(
+    open.splice(0).map((one) => {
+      one.stop();
+      return one.written();
+    }),
+  );
   for (const dir of made.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
@@ -133,7 +138,6 @@ function watching(
   const tells: [string, string][] = [];
   const looked: string[] = [];
   const watches = new Watches(clock, join(dir, "watches.json"));
-  kept.push(watches);
   /** Why git fails to list any folder's remotes, while it does. */
   const git: { broken: string | null } = { broken: null };
   const watch = new Watch({
@@ -156,6 +160,7 @@ function watching(
       },
     },
   });
+  open.push(watch);
   const reads = () => gh.calls.filter((call) => call.args[0] === "api");
   const detail = (id: string) => detailOf(watch.viewOf(id));
   return {
@@ -791,6 +796,7 @@ it("keeps who started whom across a restart, so an ended session's pull requests
     clock,
     out: { fold: () => {}, mark: () => {}, notify: () => {} },
   });
+  open.push(watch);
   await watch.start();
   watch.told(session({ id: "lead", name: "Lead" }));
   await clock.move(SETTLE_MS);
@@ -1163,6 +1169,7 @@ it("keeps what a session claimed across a restart", async () => {
     clock,
     out: { fold: (_p, id) => folds.push(id), mark: () => {}, notify: () => {} },
   });
+  open.push(watch);
   await watch.start();
   watch.told(session({ id: "ada" }));
   await clock.move(SETTLE_MS);
@@ -1556,7 +1563,7 @@ it("reads and tells a watched pull request of a session that is not running, and
   await settle();
   first.watch.ended("ada");
   first.watch.stop();
-  await kept.at(-1)?.save();
+  await first.watch.written();
 
   hub.pulls = [
     {
@@ -1569,7 +1576,6 @@ it("reads and tells a watched pull request of a session that is not running, and
   const clock = new FakeClock();
   const tells: [string, string][] = [];
   const watches = new Watches(clock, join(first.dir, "watches.json"));
-  kept.push(watches);
   const watch = new Watch({
     gh: fakeGh(hub.script),
     remotes: async () => "",
@@ -1586,6 +1592,7 @@ it("reads and tells a watched pull request of a session that is not running, and
       },
     },
   });
+  open.push(watch);
   await watch.start();
   await clock.move(SETTLE_MS);
   watch.ready();

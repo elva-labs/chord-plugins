@@ -222,9 +222,10 @@ export class Watch {
     if (this.#watches.keys().size > 0) this.#soon();
   }
 
-  /** Resolves once the claims' and the watches' writes on their way are
-      done. */
+  /** Resolves once a read already running, and the claims' and the
+      watches' writes on their way, are done. */
   async written(): Promise<void> {
+    await this.schedule.settled();
     await Promise.all([this.#store.written(), this.#watches.written()]);
   }
 

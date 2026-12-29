@@ -52,6 +52,7 @@ export class Schedule {
   #cancel: (() => void) | null = null;
   #running: Promise<void> | null = null;
   #again = false;
+  #stopped = false;
   /** When the next read is due, or null when none is. */
   next: number | null = null;
 
@@ -63,6 +64,7 @@ export class Schedule {
   /** Reads at once and starts the waits again from a minute. A read
       already running is followed by one more. */
   now(): Promise<void> {
+    if (this.#stopped) return this.settled();
     this.#delay = BASE_MS;
     this.#stop();
     if (this.#running !== null) {
@@ -75,9 +77,16 @@ export class Schedule {
     return this.#running;
   }
 
-  /** Stops the timer. */
+  /** Stops for good: a read already running finishes, and nothing is read
+      after it. */
   stop(): void {
+    this.#stopped = true;
     this.#stop();
+  }
+
+  /** Resolves once a read already running is done. */
+  async settled(): Promise<void> {
+    await this.#running;
   }
 
   async #loop(): Promise<void> {
@@ -89,8 +98,8 @@ export class Schedule {
       } catch {
         outcome = { watching: true, changed: false, wake: null };
       }
-    } while (this.#again);
-    this.#plan(outcome);
+    } while (this.#again && !this.#stopped);
+    if (!this.#stopped) this.#plan(outcome);
   }
 
   #plan(outcome: Outcome): void {

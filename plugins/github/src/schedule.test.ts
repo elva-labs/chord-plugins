@@ -176,3 +176,30 @@ it("stops its timer when told to", async () => {
   expect(clock.waiting).toBe(0);
   expect(schedule.next).toBeNull();
 });
+
+it("finishes a read running when it is stopped, and reads no more", async () => {
+  const clock = new FakeClock();
+  let release = () => {};
+  let reads = 0;
+  const schedule = new Schedule(clock, async () => {
+    reads++;
+    await new Promise<void>((done) => (release = done));
+    return QUIET;
+  });
+  void schedule.now();
+  void schedule.now();
+  schedule.stop();
+
+  let settled = false;
+  const waiting = schedule.settled().then(() => (settled = true));
+  await settle();
+  expect(settled).toBe(false);
+
+  release();
+  await waiting;
+  await schedule.now();
+  await clock.move(10 * 60_000);
+
+  expect(reads).toBe(1);
+  expect(clock.waiting).toBe(0);
+});
