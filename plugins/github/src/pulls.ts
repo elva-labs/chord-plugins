@@ -18,6 +18,25 @@ export interface Check {
   bucket: Bucket;
 }
 
+export interface QueueRun {
+  id: number;
+  cancelled: boolean;
+  failed: string[];
+}
+
+export interface Removal {
+  id: string;
+  at: number;
+  reason: string;
+  run: QueueRun | null;
+}
+
+export interface Queue {
+  merge: "queued" | "auto" | null;
+  removals: Removal[];
+  endCursor?: string;
+}
+
 /** A reviewer's latest review. */
 export interface Review {
   login: string;
@@ -76,6 +95,8 @@ export interface Pull extends PullRef {
   /** Who merged it, or who closed it last, when that is known. */
   mergedBy: Person | null;
   closedBy: Person | null;
+  /** Available only on a complete read of a watched open pull request. */
+  queue?: Queue;
 }
 
 /** How the signed-in user may merge into a repository. */
@@ -86,10 +107,18 @@ export interface Rights {
   method: "merge" | "squash" | "rebase" | null;
 }
 
+/** Read from the start of the watch until a removal gives us a cursor. */
+export interface QueueStart {
+  since: number;
+  after?: string;
+}
+
 /** What to read in one repository. */
 export interface Ask extends Repo {
   numbers: number[];
   branches: string[];
+  /** Earliest removal still wanted by a watch, by pull request number. */
+  queueFrom?: Map<number, QueueStart>;
 }
 
 /** What one repository's call answered. */
@@ -172,7 +201,28 @@ export function queryOf(ask: Ask): { query: string; fields: string[] } {
   const fields = ["-f", `owner=${ask.owner}`, "-f", `name=${ask.name}`];
   const asked: string[] = [];
   numbers.forEach((number, at) => {
-    asked.push(`n${at}: pullRequest(number: ${number}) { ...pull }`);
+    const from = ask.queueFrom?.get(number);
+    let queue = "";
+    if (from) {
+      const arg = from.after ? "after" : "since";
+      declared.push(`$q${at}: ${from.after ? "String" : "DateTime"}!`);
+      fields.push(
+        "-f",
+        `q${at}=${from.after ?? new Date(from.since).toISOString()}`,
+      );
+      queue = `
+      isInMergeQueue autoMergeRequest { enabledAt }
+      removals: timelineItems(first: 5, ${arg}: $q${at}, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        pageInfo { endCursor }
+        nodes { ... on RemovedFromMergeQueueEvent {
+          id createdAt reason
+          beforeCommit { statusCheckRollup { contexts(first: ${CHECKS}) { nodes {
+            ... on CheckRun { name conclusion checkSuite { conclusion workflowRun { databaseId event } } }
+          } } } }
+        } }
+      }`;
+    }
+    asked.push(`n${at}: pullRequest(number: ${number}) { ...pull${queue} }`);
   });
   branches.forEach((branch, at) => {
     declared.push(`$b${at}: String!`);
@@ -200,6 +250,7 @@ ${PULL}`;
 export async function readRepo(
   run: Gh,
   ask: Ask,
+  withoutQueue?: Set<string>,
 ): Promise<Read | { trouble: Trouble } | { gone: true; said: string }> {
   const { fields } = queryOf(ask);
   let answer;
@@ -214,15 +265,39 @@ export async function readRepo(
   const parsed = parse(answer.stdout);
   const data = parsed?.data;
   if (!isObject(data) || !isObject(data.repository)) {
+    // Older Enterprise schemas reject the entire query before executing it.
+    if (ask.queueFrom?.size && lacksQueue(parsed, answer.stderr)) {
+      withoutQueue?.add(ask.host);
+      return readRepo(run, { ...ask, queueFrom: undefined });
+    }
     if (parsed !== null && gone(parsed)) {
       return { gone: true, said: messages(parsed) };
     }
     return { trouble: failedOf(answer, parsed, ask.host) };
   }
+  const read = readOf(ask, data);
+  if (
+    answer.code !== 0 ||
+    (Array.isArray(parsed?.errors) && parsed.errors.length)
+  ) {
+    for (const pull of read.pulls.values()) delete pull.queue;
+  }
   return {
-    ...readOf(ask, data),
+    ...read,
     said: parsed === null ? "" : messages(parsed),
   };
+}
+
+function lacksQueue(
+  parsed: Record<string, unknown> | null,
+  stderr: string,
+): boolean {
+  const why = `${parsed ? messages(parsed) : ""} ${stderr}`;
+  const field =
+    /isInMergeQueue|autoMergeRequest|RemovedFromMergeQueueEvent|REMOVED_FROM_MERGE_QUEUE_EVENT|beforeCommit|workflowRun|databaseId|enabledAt|since/i;
+  const unsupported =
+    /doesn't exist|not defined|unknown|cannot query|does not exist|not a valid|invalid value|invalid enum|doesn't accept/i;
+  return field.test(why) && unsupported.test(why);
 }
 
 /** What stood in the way of a GraphQL call that did not answer with what
@@ -271,7 +346,11 @@ export function readOf(
     for (const node of nodes) {
       const pull = pullOf(repo, node);
       if (pull === null) continue;
-      pulls.set(pull.key, pull);
+      // The numbered read carries the queue fields. A merge or close
+      // already visible on the branch takes precedence over them.
+      if (!pulls.has(pull.key) || pull.state !== "OPEN") {
+        pulls.set(pull.key, pull);
+      }
       keys.push(pull.key);
     }
     branches.set(branch, keys);
@@ -352,6 +431,94 @@ export function pullOf(repo: Repo, node: unknown): Pull | null {
     commentCount: Number(path(node, ["comments", "totalCount"])) || 0,
     mergedBy: personOf(node.mergedBy),
     closedBy: personOf(path(node.timelineItems, ["nodes", 0, "actor"])),
+    queue: queueOf(node),
+  };
+}
+
+/** Only the merge group's run on the commit GitHub removed can explain
+    the removal. A push can have checks on the very same commit. */
+function queueRun(commit: unknown): QueueRun | null {
+  const checks = path(commit, ["statusCheckRollup", "contexts", "nodes"]);
+  if (!Array.isArray(checks)) return null;
+  const runs = new Map<number, QueueRun>();
+  for (const check of checks) {
+    if (!isObject(check) || !isObject(check.checkSuite)) continue;
+    const suite = check.checkSuite;
+    const run = suite.workflowRun;
+    if (!isObject(run) || run.event !== "merge_group") continue;
+    const id = run.databaseId;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
+      continue;
+    const found = runs.get(id) ?? {
+      id,
+      cancelled: suite.conclusion === "CANCELLED",
+      failed: [],
+    };
+    const result = text(check.conclusion);
+    if (
+      bucketOf(result) === "fail" &&
+      result !== "CANCELLED" &&
+      text(check.name)
+    ) {
+      found.failed.push(text(check.name));
+    }
+    runs.set(id, found);
+  }
+  const all = [...runs.values()];
+  return (
+    all.find((one) => !one.cancelled && one.failed.length > 0) ??
+    all.find((one) => one.cancelled) ??
+    (all.length === 1 ? all[0]! : null)
+  );
+}
+
+function queueOf(node: Record<string, unknown>): Queue | undefined {
+  const nodes = path(node.removals, ["nodes"]);
+  if (
+    node.state !== "OPEN" ||
+    node.mergedAt !== null ||
+    node.mergedBy !== null ||
+    node.closedAt !== null ||
+    !text(node.baseRefName) ||
+    typeof node.isInMergeQueue !== "boolean" ||
+    (node.autoMergeRequest !== null &&
+      !text(path(node.autoMergeRequest, ["enabledAt"]))) ||
+    !Array.isArray(nodes)
+  ) {
+    return;
+  }
+  const removals: Removal[] = [];
+  for (const item of nodes) {
+    if (!isObject(item)) return;
+    const id = text(item.id);
+    const at = Date.parse(text(item.createdAt));
+    const reason = text(item.reason);
+    // A normal merge has its own removal, even if state still reads OPEN.
+    if (
+      !id ||
+      !Number.isFinite(at) ||
+      (item.beforeCommit !== null && !isObject(item.beforeCommit)) ||
+      !/^[a-z0-9_]{1,60}$/.test(reason) ||
+      reason === "merged"
+    ) {
+      return;
+    }
+    removals.push({
+      id,
+      at,
+      reason,
+      run: reason === "manual" ? null : queueRun(item.beforeCommit),
+    });
+  }
+  return {
+    merge: node.isInMergeQueue
+      ? "queued"
+      : node.autoMergeRequest
+        ? "auto"
+        : null,
+    removals,
+    endCursor:
+      text(path(node.removals, ["pageInfo", "endCursor"])) || undefined,
   };
 }
 

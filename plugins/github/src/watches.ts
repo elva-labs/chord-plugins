@@ -11,8 +11,15 @@
 
 import { readFile } from "node:fs/promises";
 import { pullKey, type PullRef } from "./address.js";
-import { ends, first, since, type Event, type Looked } from "./events.js";
-import type { Pull } from "./pulls.js";
+import {
+  ends,
+  first,
+  removalsSince,
+  since,
+  type Event,
+  type Looked,
+} from "./events.js";
+import type { Pull, QueueStart } from "./pulls.js";
 import type { Clock } from "./schedule.js";
 import { file, KEPT_SESSION_MS, MAX_SESSIONS, writeWhole } from "./store.js";
 import { noticeOf } from "./wording.js";
@@ -81,6 +88,8 @@ export class Watches {
   #out: Teller | null = null;
   #sessions = new Map<string, Session>();
   readonly #flights = new Map<string, Flight>();
+  /** A merge during a restart supersedes a removal waiting on disk. */
+  readonly #unread = new Set<string>();
   readonly #away = new Set<string>();
   readonly #told = new Map<string, number[]>();
   readonly #waits = new Map<string, () => void>();
@@ -114,7 +123,14 @@ export class Watches {
       const pulls = new Map<string, Kept>();
       for (const [key, one] of Object.entries(kept.pulls)) {
         const sound = soundKept(one);
-        if (sound !== null && pullKey(sound.ref) === key) pulls.set(key, sound);
+        if (sound === null || pullKey(sound.ref) !== key) continue;
+        pulls.set(key, sound);
+        if (
+          sound.ended === null &&
+          sound.pending.some((event) => event.kind === "removed")
+        ) {
+          this.#unread.add(key);
+        }
       }
       if (pulls.size > 0) this.#sessions.set(id, { seen: kept.seen, pulls });
     }
@@ -218,11 +234,20 @@ export class Watches {
 
   /** The pull requests watched by any session, by key, which are read
       whether or not the session runs. */
-  keys(): Map<string, PullRef> {
-    const keys = new Map<string, PullRef>();
+  keys(): Map<string, PullRef & { queueFrom: QueueStart }> {
+    const keys = new Map<string, PullRef & { queueFrom: QueueStart }>();
     for (const session of this.#sessions.values()) {
       for (const [key, kept] of session.pulls) {
-        if (kept.ended === null) keys.set(key, kept.ref);
+        if (kept.ended !== null) continue;
+        // All the watches on this pull request share the earliest read.
+        const last = kept.looked?.removed;
+        const since = last?.at ?? kept.since;
+        if (since < (keys.get(key)?.queueFrom.since ?? Infinity)) {
+          keys.set(key, {
+            ...kept.ref,
+            queueFrom: { since, after: last?.cursor },
+          });
+        }
       }
     }
     return keys;
@@ -236,6 +261,7 @@ export class Watches {
    * or closed then has nothing left to watch.
    */
   read(pull: Pull, viewer: string | null): void {
+    const resumed = this.#unread.delete(pull.key);
     let saving = false;
     for (const [id, session] of this.#sessions) {
       const kept = session.pulls.get(pull.key);
@@ -251,8 +277,16 @@ export class Watches {
         kept.looked === null
           ? first(pull, viewer)
           : since(kept.looked, pull, viewer);
+      removalsSince(kept.since, looked, pull, events);
+      if (pull.queue) {
+        for (const pending of kept.pending) {
+          if (pending.kind === "passed") pending.merge = pull.queue.merge;
+          if (pending.kind === "removed")
+            pending.again = pull.queue.merge === "queued";
+        }
+      }
       kept.looked = looked;
-      if (events.length === 0) continue;
+      if (events.length === 0 && !resumed) continue;
       kept.pending.push(...events);
       kept.ended = ends(events);
       this.flush(id);
@@ -286,7 +320,9 @@ export class Watches {
     const flight = this.#flights.get(id);
     if (flight !== undefined && !flight.held) return;
     const waiting = [...(this.#sessions.get(id)?.pulls ?? [])]
-      .filter(([, kept]) => kept.pending.length > 0)
+      .filter(
+        ([key, kept]) => kept.pending.length > 0 && !this.#unread.has(key),
+      )
       .sort((a, b) => a[1].since - b[1].since);
     if (waiting.length === 0) return;
     const now = this.#clock.now();
@@ -306,11 +342,15 @@ export class Watches {
     const parts: Flight["parts"] = [];
     const notices: string[] = [];
     for (const [key, kept] of waiting) {
-      const notice = noticeOf(
-        kept.ref,
-        kept.pending,
-        kept.ended === null ? kept.instructions : null,
-      );
+      const instructions = kept.ended === null ? kept.instructions : null;
+      let count = kept.pending.length;
+      let notice = noticeOf(kept.ref, kept.pending, instructions);
+      // Several removals can each carry their own checks and command.
+      // Acknowledge only what fits, leaving the rest for the next line.
+      while (count > 1 && Buffer.byteLength(notice, "utf8") > TEXT_MAX) {
+        count = Math.floor(count / 2);
+        notice = noticeOf(kept.ref, kept.pending.slice(0, count), instructions);
+      }
       const text = [...notices, notice].join("\n\n");
       if (notices.length > 0 && Buffer.byteLength(text, "utf8") > TEXT_MAX) {
         break;
@@ -318,7 +358,7 @@ export class Watches {
       notices.push(notice);
       parts.push({
         key,
-        count: kept.pending.length,
+        count,
         line: notice.split("\n")[0] ?? notice,
       });
     }
@@ -527,6 +567,20 @@ function soundLooked(value: unknown): Looked | null {
     commentCount: isCount(value.commentCount) ? value.commentCount : null,
     mergeable,
     baseOid,
+    removed:
+      isObject(value.removed) &&
+      isCount(value.removed.at) &&
+      Array.isArray(value.removed.ids) &&
+      value.removed.ids.every(isText)
+        ? {
+            at: value.removed.at,
+            ids: value.removed.ids,
+            cursor:
+              isText(value.removed.cursor) && value.removed.cursor
+                ? value.removed.cursor
+                : undefined,
+          }
+        : undefined,
   };
 }
 
@@ -541,7 +595,29 @@ function soundEvent(value: unknown): value is Event {
         isCount(value.total)
       );
     case "passed":
-      return isCount(value.total);
+      return (
+        isCount(value.total) &&
+        (value.merge == null ||
+          value.merge === "queued" ||
+          value.merge === "auto")
+      );
+    case "removed": {
+      const run = value.run;
+      return (
+        isText(value.base) &&
+        isText(value.reason) &&
+        /^[a-z0-9_]{1,60}$/.test(value.reason) &&
+        typeof value.again === "boolean" &&
+        (run === null ||
+          (isObject(run) &&
+            isCount(run.id) &&
+            Number.isSafeInteger(run.id) &&
+            run.id > 0 &&
+            typeof run.cancelled === "boolean" &&
+            Array.isArray(run.failed) &&
+            run.failed.every(isText)))
+      );
+    }
     case "review":
       return (
         isText(value.who) &&

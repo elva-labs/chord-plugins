@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { answer, node, search } from "./fake.test-helper.js";
+import { answer, node, search, queue, removed } from "./fake.test-helper.js";
 import { serve } from "./serve.js";
 import { HOME } from "./store.js";
 
@@ -558,7 +558,7 @@ it("watches a pull request for the agent's session through its tool, tells the s
     type: "result",
     id: "c1",
     content:
-      "Watching #42 in orbit/api. This conversation is told when checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed. The instructions are repeated with each notice. It ends when #42 is merged or closed.",
+      "Watching #42 in orbit/api. This conversation is told when checks finish, a review or comment comes, it conflicts with its base, it leaves the merge queue, or it is merged or closed. The instructions are repeated with each notice. It ends when #42 is merged or closed.",
   });
   const cleared = await app.find(
     (line) => line.type === "mark" && line.icon === null,
@@ -848,4 +848,55 @@ it("says which host was looked on for a pull request that is not there", async (
 
   app.send({ type: "stop" });
   await done;
+});
+
+it("reports the queue commit's failed checks to the conversation through gh on PATH", async () => {
+  const app = streams();
+  const done = serve({ input: app.input, output: app.output });
+  await writeFile(join(dir, "answer.json"), answer({ numbers: [queue()] }));
+  app.send({ type: "hello", app: "test", projects: [] });
+  app.send({
+    type: "tool",
+    id: "w",
+    name: "watch",
+    arguments: {
+      pr: "github.com/orbit/api#42",
+      instructions: "Check the logs.",
+    },
+    session: "s1",
+    project: PROJECT,
+  });
+  expect((await app.find((line) => line.id === "w")).line.content).toContain(
+    "Watching #42",
+  );
+  // A change on the pull request itself makes the read observable even
+  // when the queue event is missed.
+  const next = queue(
+    [{ ...removed, createdAt: new Date(Date.now() + 1000).toISOString() }],
+    node({ number: 42, mergeable: "CONFLICTING" }),
+  );
+  await writeFile(join(dir, "answer.json"), answer({ numbers: [next] }));
+  app.send({
+    type: "action",
+    id: "refresh",
+    section: "pulls",
+    action: "refresh",
+    input: {},
+    row: null,
+    project: PROJECT,
+    session: "s1",
+  });
+  const told = await app.find((line) => line.type === "tell");
+  app.send({ type: "stop" });
+  await done;
+  expect(told.line.session).toBe("s1");
+  expect(told.line.text).toContain(
+    'GitHub removed it from the merge queue (failed_checks). It is not in main. Queue run 52461900071 failed on "Phone on an iPhone simulator (simulator)" and "CI passed".',
+  );
+  expect(told.line.text).toContain(
+    "gh run view 52461900071 --repo orbit/api --log-failed",
+  );
+  expect(told.line.text).toContain(
+    "Instructions given with this watch: Check the logs.",
+  );
 });
