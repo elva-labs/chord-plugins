@@ -605,8 +605,11 @@ function soundEvent(value: unknown): value is Event {
       const run = value.run;
       return (
         isText(value.base) &&
-        isText(value.reason) &&
-        /^[a-z0-9_]{1,60}$/.test(value.reason) &&
+        (value.reason === null ||
+          (isText(value.reason) &&
+            /^[a-z0-9_]{1,60}$/.test(value.reason) &&
+            value.reason !== "merged" &&
+            value.reason !== "already_merged")) &&
         typeof value.again === "boolean" &&
         (run === null ||
           (isObject(run) &&

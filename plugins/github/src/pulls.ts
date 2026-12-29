@@ -27,7 +27,7 @@ export interface QueueRun {
 export interface Removal {
   id: string;
   at: number;
-  reason: string;
+  reason: string | null;
   run: QueueRun | null;
 }
 
@@ -205,10 +205,12 @@ export function queryOf(ask: Ask): { query: string; fields: string[] } {
     let queue = "";
     if (from) {
       const arg = from.after ? "after" : "since";
+      // GitHub excludes the since second. Include the watch's whole first second.
+      const before = Math.floor(from.since / 1000) * 1000 - 1000;
       declared.push(`$q${at}: ${from.after ? "String" : "DateTime"}!`);
       fields.push(
         "-f",
-        `q${at}=${from.after ?? new Date(from.since).toISOString()}`,
+        `q${at}=${from.after ?? new Date(before).toISOString()}`,
       );
       queue = `
       isInMergeQueue autoMergeRequest { enabledAt }
@@ -276,16 +278,46 @@ export async function readRepo(
     return { trouble: failedOf(answer, parsed, ask.host) };
   }
   const read = readOf(ask, data);
-  if (
-    answer.code !== 0 ||
-    (Array.isArray(parsed?.errors) && parsed.errors.length)
-  ) {
-    for (const pull of read.pulls.values()) delete pull.queue;
+  const errors = Array.isArray(parsed?.errors) ? parsed.errors : [];
+  if (errors.length || answer.code !== 0) {
+    const affected = affectedPulls(data.repository, errors);
+    for (const pull of read.pulls.values()) {
+      if (!affected || affected.has(pull.number)) delete pull.queue;
+    }
   }
   return {
     ...read,
     said: parsed === null ? "" : messages(parsed),
   };
+}
+
+/** gh can exit unsuccessfully with a partial GraphQL answer. A null
+    result means the failure cannot be limited to particular pulls. */
+function affectedPulls(
+  repository: Record<string, unknown>,
+  errors: unknown[],
+): Set<number> | null {
+  if (!errors.length) return null;
+  const affected = new Set<number>();
+  for (const error of errors) {
+    if (!isObject(error) || !Array.isArray(error.path)) return null;
+    const [root, field, nodes, index] = error.path;
+    if (root === "viewer" || root === "rateLimit") continue;
+    if (root !== "repository" || typeof field !== "string") return null;
+    const value = repository[field];
+    if (/^n\d+$/.test(field)) {
+      if (isObject(value) && typeof value.number === "number")
+        affected.add(value.number);
+    } else if (
+      /^b\d+$/.test(field) &&
+      nodes === "nodes" &&
+      typeof index === "number"
+    ) {
+      const number = path(value, ["nodes", index, "number"]);
+      if (typeof number === "number") affected.add(number);
+    } else if (!Object.hasOwn(repository, field)) return null;
+  }
+  return affected;
 }
 
 function lacksQueue(
@@ -467,6 +499,7 @@ function queueRun(commit: unknown): QueueRun | null {
   const all = [...runs.values()];
   return (
     all.find((one) => !one.cancelled && one.failed.length > 0) ??
+    all.find((one) => one.failed.length > 0) ??
     all.find((one) => one.cancelled) ??
     (all.length === 1 ? all[0]! : null)
   );
@@ -489,24 +522,23 @@ function queueOf(node: Record<string, unknown>): Queue | undefined {
   }
   const removals: Removal[] = [];
   for (const item of nodes) {
-    if (!isObject(item)) return;
+    if (!isObject(item)) continue;
     const id = text(item.id);
     const at = Date.parse(text(item.createdAt));
     const reason = text(item.reason);
     // A normal merge has its own removal, even if state still reads OPEN.
+    if (reason === "merged" || reason === "already_merged") return;
     if (
       !id ||
       !Number.isFinite(at) ||
-      (item.beforeCommit !== null && !isObject(item.beforeCommit)) ||
-      !/^[a-z0-9_]{1,60}$/.test(reason) ||
-      reason === "merged"
+      (item.beforeCommit !== null && !isObject(item.beforeCommit))
     ) {
-      return;
+      continue;
     }
     removals.push({
       id,
       at,
-      reason,
+      reason: /^[a-z0-9_]{1,60}$/.test(reason) ? reason : null,
       run: reason === "manual" ? null : queueRun(item.beforeCommit),
     });
   }

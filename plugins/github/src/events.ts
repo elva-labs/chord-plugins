@@ -36,7 +36,7 @@ export type Event =
   | {
       kind: "removed";
       base: string;
-      reason: string;
+      reason: string | null;
       run: QueueRun | null;
       again: boolean;
     }
@@ -73,10 +73,19 @@ export function removalsSince(
 ): void {
   const queue = pull.queue;
   if (!queue || pull.state !== "OPEN") return;
+  const firstSecond = Math.floor(start / 1000) * 1000;
+  // An unreadable page can still have a cursor to the next page.
+  if (!queue.removals.length && queue.endCursor) {
+    looked.removed = {
+      at: looked.removed?.at ?? firstSecond,
+      ids: looked.removed?.ids ?? [],
+      cursor: queue.endCursor,
+    };
+  }
   for (const { id, at, reason, run } of queue.removals) {
     const last = looked.removed;
     if (
-      at < start ||
+      at < firstSecond ||
       (last && (at < last.at || (at === last.at && last.ids.includes(id))))
     )
       continue;

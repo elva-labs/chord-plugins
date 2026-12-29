@@ -126,13 +126,15 @@ function factOf(event: Event): string {
       const what =
         event.reason === "manual"
           ? "someone removed it from the merge queue manually"
-          : `GitHub removed it from the merge queue (${event.reason})`;
+          : `GitHub removed it from the merge queue${event.reason ? ` (${event.reason})` : ""}`;
       const base = cleaned(event.base);
       let said = `${what}. It is not in ${base}`;
       const run = event.run;
       if (run !== null) {
-        if (run.cancelled) said += `. Queue run ${run.id} was cancelled`;
-        else if (run.failed.length)
+        if (run.cancelled) {
+          said += `. Queue run ${run.id} was cancelled`;
+          if (run.failed.length) said += `. ${checkNames(run.failed)} failed`;
+        } else if (run.failed.length)
           said += `. Queue run ${run.id} failed on ${checkNames(run.failed)}`;
         else said += `. The queue run was ${run.id}`;
       }
@@ -235,7 +237,7 @@ export function noticeOf(
   }
   for (const { run } of removals) {
     if (!run) continue;
-    const logs = !run.cancelled && run.failed.length ? " --log-failed" : "";
+    const logs = run.failed.length ? " --log-failed" : "";
     lines.push(`Read it with gh run view ${run.id} --repo ${repo}${logs}.`);
   }
   if (instructions !== null && instructions !== "") {

@@ -476,8 +476,10 @@ it("catches up from a saved watch with no queue fields, keeps pending removals a
   expect(line).toContain(
     "GitHub removed it from the merge queue (failed_checks). It is not in main. Queue run 52010733452 was cancelled.",
   );
-  expect(line).toContain("gh run view 52010733452 --repo orbit/api");
-  expect(line).not.toContain("failed on");
+  expect(line).toContain('"CI passed" failed.');
+  expect(line).toContain(
+    "gh run view 52010733452 --repo orbit/api --log-failed",
+  );
   expect(line?.match(/removed it from the merge queue manually/g)).toHaveLength(
     1,
   );
@@ -625,4 +627,128 @@ it("delivers a backlog of queue failures within the app's byte limit without los
   expect(at.tells.flatMap((one) => one.text.match(/gh run view \d+/g))).toEqual(
     [100, 101, 102, 103, 104].map((id) => "gh run view " + id),
   );
+});
+
+it("waits for the merge when already_merged arrives one second before it on chord #1168", () => {
+  const at = started();
+  const event = {
+    id: "removal-5",
+    createdAt: "2026-12-27T22:51:19Z",
+    reason: "already_merged",
+    beforeCommit: null,
+  };
+  at.kept.read(queued([event]), "ada");
+  expect(at.tells).toEqual([]);
+  at.kept.read(
+    queued([event], { state: "MERGED", mergedAt: "2026-12-27T22:51:20Z" }),
+    "ada",
+  );
+  expect(at.tells.map((one) => one.text)).toEqual([
+    "#42 in orbit/api was merged into main. The watch on it has ended.",
+  ]);
+});
+
+it("keeps a removal in the watch's first second and skips the preceding second", () => {
+  const at = watches();
+  at.kept.start(
+    "ada",
+    PROJECT,
+    REF,
+    null,
+    "user",
+    Date.parse(removed.createdAt) + 789,
+  );
+  at.kept.ready();
+  at.kept.read(
+    queued([{ ...manual, createdAt: "2026-12-29T06:38:10Z" }, removed]),
+    "ada",
+  );
+  expect(at.tells[0]?.text).toContain("Queue run 52461900071 failed");
+  expect(at.tells[0]?.text).not.toContain("manually");
+});
+
+it.each([null, "", "unexpected\ntext"])(
+  "keeps a removal with reason %j across a restart and reads past unreadable entries",
+  async (reason) => {
+    const at = watches();
+    at.kept.start("ada", PROJECT, REF, null, "user", at.clock.now());
+    const nodes = [
+      null,
+      { ...cancelled, id: null },
+      { ...manual, reason, beforeCommit: null },
+      { ...manual, createdAt: "invalid" },
+      removed,
+    ];
+    at.kept.read(
+      queued([], { removals: { nodes, pageInfo: { endCursor: "next" } } }),
+      "ada",
+    );
+    await at.kept.written();
+    const next = watches(at.file);
+    await next.kept.load(next.clock.now());
+    next.kept.read(queued([]), "ada");
+    next.kept.ready();
+    const line = next.tells[0]?.text;
+    expect(line).toContain(
+      "GitHub removed it from the merge queue. It is not in main.",
+    );
+    expect(line).toContain("Queue run 52461900071 failed");
+    expect(line?.match(/removed it from the merge queue/g)).toHaveLength(2);
+    expect(next.kept.keys().get(KEY)?.queueFrom.after).toBe("next");
+  },
+);
+
+it("continues after an entirely unreadable page without reporting a removal", () => {
+  const at = started();
+  at.kept.read(
+    queued([], {
+      removals: {
+        nodes: [null, { ...removed, id: null }],
+        pageInfo: { endCursor: "next" },
+      },
+    }),
+    "ada",
+  );
+  expect(at.tells).toEqual([]);
+  expect(at.kept.keys().get(KEY)?.queueFrom.after).toBe("next");
+});
+
+it("names a failed job even when the remaining jobs were cancelled", () => {
+  const at = started();
+  const beforeCommit = queueCommit(
+    queueCheck("unrelated", "CANCELLED", 10, "CANCELLED"),
+    queueCheck("lint", "FAILURE", 11, "CANCELLED"),
+    queueCheck("tests", "CANCELLED", 11, "CANCELLED"),
+  );
+  at.kept.read(queued([{ ...removed, beforeCommit }]), "ada");
+  const line = at.tells[0]?.text;
+  expect(line).toContain('Queue run 11 was cancelled. "lint" failed.');
+  expect(line).toContain("gh run view 11 --repo orbit/api --log-failed");
+  expect(line).not.toMatch(/unrelated|tests/);
+});
+
+it("reads from the earliest of two watches on the same pull request in either order", () => {
+  for (const order of [
+    ["early", "late"],
+    ["late", "early"],
+  ]) {
+    const at = watches();
+    for (const id of order) {
+      at.kept.start(id, PROJECT, REF, null, "user", at.clock.now());
+      at.kept.read(queued([]), "ada");
+      const atRemoval = id === "early" ? manual : removed;
+      at.kept.of(id, KEY)!.looked!.removed = {
+        at: Date.parse(atRemoval.createdAt),
+        ids: [atRemoval.id],
+        cursor: id,
+      };
+    }
+    expect(at.kept.keys().get(KEY)?.queueFrom).toEqual({
+      since: Date.parse(manual.createdAt),
+      after: "early",
+    });
+    at.kept.ready();
+    at.kept.read(queued([removed]), "ada");
+    expect(at.tells.map((one) => one.session)).toEqual(["early"]);
+  }
 });

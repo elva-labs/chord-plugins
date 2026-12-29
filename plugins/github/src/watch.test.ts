@@ -1861,7 +1861,6 @@ it("ignores failed or incomplete queue reads, disappearing membership and the me
     ...[
       queue(),
       queue([null]),
-      queue([{ ...removed, reason: null }]),
       queue([{ ...removed, id: null }]),
       queue([removed], { state: null }),
       queue([removed], { baseRefName: null }),

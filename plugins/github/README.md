@@ -149,7 +149,8 @@ Instructions given with this watch: Fix failing checks.
 When checks pass, the notice says if the pull request is in the merge
 queue or auto-merge is on, and that it has not merged yet. The queue
 runs its own checks. If GitHub removes the pull request, the watch gives
-the reason and, when available, the queue run and its failed checks:
+the reason, queue run and failed checks when available. It names failed
+jobs even if the rest of the run was cancelled.
 
 ```
 #42 in acme/orbit-api: GitHub removed it from the merge queue (failed_checks). It is not in main. Queue run 12345 failed on "test".
