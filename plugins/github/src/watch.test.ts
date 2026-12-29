@@ -6,6 +6,9 @@ import { pullKey, type Repo } from "./address.js";
 import { detailOf, headerOf, rowsOf, timeOf } from "./app.js";
 import {
   answer,
+  queue,
+  removed,
+  merged,
   branchesOf,
   failed,
   fakeGh,
@@ -1758,4 +1761,186 @@ it("clears the mark already drawn when a watch begins, and draws it again when t
   expect(at.marks.at(-1)).toEqual(["ada", null]);
   at.watch.unwatch("ada", KEY);
   expect(at.marks.at(-1)?.[1]).toMatchObject({ count: 1, state: "failed" });
+});
+
+it("asks only watched numbers for queue history in the repository read, even when also read by branch", async () => {
+  const at = await madeBy(new Hub([{ number: 42 }]));
+  await tell(
+    at,
+    session({ id: "ada", worktree: true, branch: "retry-upload" }),
+  );
+  const query = () => fieldsOf(at.reads().at(-1)!.args).get("query")!;
+  expect(query()).not.toContain("isInMergeQueue");
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await settle();
+  const n = at.reads().length;
+  at.hub.other = () =>
+    ok(
+      answer({
+        numbers: [
+          queue([], {
+            ...node({
+              number: 42,
+              checks: [{ name: "test" }, { name: "lint" }],
+            }),
+            isInMergeQueue: true,
+            autoMergeRequest: { enabledAt: "2026-12-29T06:00:00Z" },
+          }),
+        ],
+        branches: [[node({ number: 42 })]],
+      }),
+    );
+  await at.clock.move(WATCHED_MS);
+  expect(at.reads()).toHaveLength(n + 1);
+  expect(at.tells[0]?.[1]).toContain(
+    "all 2 checks passed. It is in the merge queue and has not merged yet.",
+  );
+  for (const field of [
+    "isInMergeQueue",
+    "autoMergeRequest",
+    "REMOVED_FROM_MERGE_QUEUE_EVENT",
+    "beforeCommit",
+    "workflowRun",
+    "databaseId",
+    "since:",
+  ])
+    expect(query()).toContain(field);
+  expect(query().split("fragment pull")[1]).not.toContain("removals");
+});
+
+it("retries an unsupported queue schema once and remembers the host", async () => {
+  const hub = new Hub([INFRA]);
+  const at = watching(hub, AT_GHE);
+  at.watch.ready();
+  let attempts = 0;
+  hub.other = ({ args }) => {
+    if (!fieldsOf(args).get("query")?.includes("isInMergeQueue")) return;
+    attempts++;
+    return {
+      ...failed(
+        "gh: Field 'isInMergeQueue' doesn't exist on type 'PullRequest'",
+      ),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            extensions: { code: "undefinedField" },
+            message:
+              "Field 'isInMergeQueue' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+    };
+  };
+  await at.watch.watchPull(
+    "ada",
+    PROJECT,
+    "ghe.corp.example/platform/infra#9",
+    null,
+    "agent",
+  );
+  await settle();
+  hub.pulls = [{ ...INFRA, checks: [{ name: "test" }] }];
+  await at.clock.move(WATCHED_MS);
+  expect(attempts).toBe(1);
+  expect(at.tells[0]?.[1]).toContain("its one check passed.\n");
+});
+
+it("ignores failed or incomplete queue reads, disappearing membership and the merge's own removal", async () => {
+  const at = await madeBy(new Hub([{ number: 42 }]));
+  let reply = ok(answer({ numbers: [queue([], { isInMergeQueue: true })] }));
+  at.hub.other = () => reply;
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await settle();
+  const good = answer({ numbers: [queue([removed])] });
+  for (const bad of [
+    failed("offline"),
+    { ...ok(good), code: 1 },
+    ok(
+      JSON.stringify({ ...JSON.parse(good), errors: [{ message: "partial" }] }),
+    ),
+    ...[
+      queue(),
+      queue([null]),
+      queue([{ ...removed, id: null }]),
+      queue([removed], { state: null }),
+      queue([removed], { baseRefName: null }),
+      queue([removed], { mergedBy: { login: "bot" } }),
+      queue([removed], { autoMergeRequest: {} }),
+      queue([{ ...removed, beforeCommit: undefined }]),
+      queue([removed], { mergedAt: merged.createdAt }),
+      queue([merged]),
+    ].map((one) => ok(answer({ numbers: [one] }))),
+  ]) {
+    reply = bad;
+    await at.clock.move(WATCHED_MS);
+    expect(at.tells).toEqual([]);
+  }
+  reply = ok(good);
+  await at.clock.move(WATCHED_MS);
+  expect(at.tells[0]?.[1]).toContain("failed_checks");
+  at.watch.outcome("t1", "ada", "delivered");
+  reply = ok(
+    answer({
+      numbers: [
+        queue([removed, merged], {
+          state: "MERGED",
+          mergedAt: merged.createdAt,
+        }),
+      ],
+    }),
+  );
+  await at.clock.move(WATCHED_MS);
+  expect(at.tells[1]?.[1]).toBe(
+    "#42 in orbit/api was merged into main. The watch on it has ended.",
+  );
+});
+
+it("prefers a merge already visible on the branch over a removal in the same read", async () => {
+  const at = await madeBy(new Hub([{ number: 42 }]));
+  await tell(
+    at,
+    session({ id: "ada", worktree: true, branch: "retry-upload" }),
+  );
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await settle();
+  at.hub.other = () =>
+    ok(
+      answer({
+        numbers: [queue([removed])],
+        branches: [
+          [node({ number: 42, state: "MERGED", mergedAt: merged.createdAt })],
+        ],
+      }),
+    );
+  await at.clock.move(WATCHED_MS);
+  expect(at.tells).toEqual([
+    [
+      "ada",
+      "#42 in orbit/api was merged into main. The watch on it has ended.",
+    ],
+  ]);
+});
+
+it("continues after a full page of removals sharing a timestamp, then keeps its place across empty reads", async () => {
+  const at = await madeBy(new Hub([{ number: 42 }]));
+  await at.watch.watchPull("ada", PROJECT, 42, null, "agent");
+  await settle();
+  const nodes = Array.from({ length: 5 }, (_, i) => ({
+    ...removed,
+    id: String(i),
+  }));
+  const page = queue([], {
+    removals: { nodes, pageInfo: { endCursor: "page-one" } },
+  });
+  at.hub.other = () => ok(answer({ numbers: [page] }));
+  await at.clock.move(WATCHED_MS);
+  at.watch.outcome("t1", "ada", "delivered");
+  at.hub.other = () => ok(answer({ numbers: [queue()] }));
+  for (let i = 0; i < 2; i++) {
+    await at.clock.move(WATCHED_MS);
+    const fields = fieldsOf(at.reads().at(-1)!.args);
+    expect(fields.get("query")).toContain("after: $q0");
+    expect(fields.get("q0")).toBe("page-one");
+  }
+  expect(at.tells).toHaveLength(1);
 });

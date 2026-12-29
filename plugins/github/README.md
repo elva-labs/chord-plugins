@@ -102,7 +102,8 @@ that no longer runs.
 
 A watch tells its session, in the conversation, when the pull request
 needs it: its checks fail or all pass, someone reviews it or comments, it
-starts to conflict with its base, or it is merged or closed. The session
+starts to conflict with its base, leaves the merge queue, or is merged or
+closed. The session
 reads the rest with `gh` and does what it was asked to; the plugin only
 tells. Falling behind the base is not told.
 
@@ -145,6 +146,22 @@ Read it with gh pr checks 42 --repo acme/orbit-api.
 Instructions given with this watch: Fix failing checks.
 ```
 
+When checks pass, the notice says if the pull request is in the merge
+queue or auto-merge is on, and that it has not merged yet. The queue
+runs its own checks. If GitHub removes the pull request, the watch gives
+the reason, queue run and failed checks when available. It names failed
+jobs even if the rest of the run was cancelled.
+
+```
+#42 in acme/orbit-api: GitHub removed it from the merge queue (failed_checks). It is not in main. Queue run 12345 failed on "test".
+Read it with gh run view 12345 --repo acme/orbit-api --log-failed.
+```
+
+The watch says when someone removed it manually, when a run was
+cancelled and when the pull request is back in the queue. Each removal
+since the watch started counts once, even across sleep or a restart.
+A merge or close takes the place of any removals still waiting to be told.
+
 Each change is told once, never your own reviews or comments, and the
 bots' comments and reviews are counted together. A watch on a pull request that
 already needs action, a failed check, changes requested or a conflict,
@@ -161,6 +178,12 @@ seen for a month.
 
 A watched open pull request is read once a minute, and every 30 seconds
 for ten minutes after its head moved, whether its session runs or not.
+The same repository query reads up to five removal events per watched
+pull request at a time and the first 100 checks on each queue commit.
+On GitHub.com the query cost one GraphQL rate limit point with or without
+the queue fields for 1, 3, 5 and 10 pull requests by number. If a host
+lacks those fields, the plugin retries without them and leaves them out
+on that host until restart.
 
 ## The mark
 

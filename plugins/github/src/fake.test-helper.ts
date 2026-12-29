@@ -436,3 +436,78 @@ export function search(
     },
   });
 }
+
+/** Queue timeline and check fields from chord #1203, #1126 and #1202.
+    Only the entries relevant to a watch are kept. */
+export function queueCheck(
+  name: string,
+  conclusion: string,
+  databaseId: number,
+  suite = "FAILURE",
+  event = "merge_group",
+) {
+  return {
+    name,
+    conclusion,
+    checkSuite: { conclusion: suite, workflowRun: { databaseId, event } },
+  };
+}
+
+export function queueCommit(...nodes: ReturnType<typeof queueCheck>[]) {
+  return { statusCheckRollup: { contexts: { nodes } } };
+}
+
+export const removed = {
+  id: "removal-1",
+  createdAt: "2026-12-29T06:38:11Z",
+  reason: "failed_checks",
+  beforeCommit: queueCommit(
+    queueCheck(
+      "Phone on an iPhone simulator (simulator)",
+      "FAILURE",
+      52461900071,
+    ),
+    queueCheck("CI passed", "FAILURE", 52461900071),
+  ),
+};
+
+export const cancelled = {
+  id: "removal-2",
+  createdAt: "2026-12-26T21:49:10Z",
+  reason: "failed_checks",
+  beforeCommit: queueCommit(
+    queueCheck("Phone", "CANCELLED", 52010733452, "CANCELLED"),
+    queueCheck("CI passed", "FAILURE", 52010733452, "CANCELLED"),
+  ),
+};
+
+export const manual = {
+  id: "removal-3",
+  createdAt: "2026-12-26T22:12:20Z",
+  reason: "manual",
+  beforeCommit: queueCommit(
+    queueCheck("CI passed", "SUCCESS", 52014568992, "SUCCESS"),
+  ),
+};
+
+export const merged = {
+  id: "removal-4",
+  createdAt: "2026-12-29T07:11:41Z",
+  reason: "merged",
+  beforeCommit: queueCommit(
+    queueCheck("CI passed", "SUCCESS", 52465967799, "SUCCESS"),
+  ),
+};
+
+export function queue(
+  nodes: unknown[] = [],
+  over: Record<string, unknown> = {},
+) {
+  return {
+    ...node({ number: 42 }),
+    isInMergeQueue: false,
+    autoMergeRequest: null,
+    removals: { nodes },
+    ...over,
+  };
+}

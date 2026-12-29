@@ -8,6 +8,8 @@ import {
   node,
   numbersOf,
   ok,
+  queue,
+  removed,
   REPO,
 } from "./fake.test-helper.js";
 import { Missing } from "./gh.js";
@@ -530,4 +532,62 @@ it("says what GitHub said when a repository cannot be read", async () => {
   expect(
     await readRepo(nothing, { ...REPO, numbers: [1], branches: [] }),
   ).toMatchObject({ trouble: { kind: "failed", host: "github.com" } });
+});
+
+it("keeps a watch's queue when gh exits with errors on neighbouring pull requests", async () => {
+  const response = JSON.parse(
+    answer({
+      numbers: [
+        queue([removed]),
+        null,
+        queue([removed], { number: 47 }),
+        queue([removed], { number: 49 }),
+      ],
+      branches: [[node({ number: 49 })]],
+    }),
+  );
+  response.errors = [
+    { path: ["repository", "n1"], message: "Could not resolve pull request" },
+    {
+      path: ["repository", "b0", "nodes", 0, "commits"],
+      message: "Unavailable",
+    },
+    {
+      path: ["repository", "n2", "removals", "nodes", 0, "reason"],
+      message: "Unavailable",
+    },
+  ];
+  const gh = fakeGh(() => ({
+    ...failed("gh: Unavailable"),
+    stdout: JSON.stringify(response),
+  }));
+  const result = read(
+    await readRepo(gh, {
+      ...REPO,
+      numbers: [42, 44, 47, 49],
+      branches: ["retry-upload"],
+      queueFrom: new Map([
+        [42, { since: 0 }],
+        [47, { since: 0 }],
+        [49, { since: 0 }],
+      ]),
+    }),
+  );
+  expect(
+    result.pulls.get("github.com/orbit/api#42")?.queue?.removals,
+  ).toHaveLength(1);
+  expect(result.pulls.get("github.com/orbit/api#47")?.queue).toBeUndefined();
+  expect(result.pulls.get("github.com/orbit/api#49")?.queue).toBeUndefined();
+  expect(gh.calls).toHaveLength(1);
+});
+
+it("asks from before the watch's first second because GitHub excludes the since timestamp", () => {
+  const since = Date.parse("2026-12-27T21:31:22.789Z");
+  const { fields } = queryOf({
+    ...REPO,
+    numbers: [42],
+    branches: [],
+    queueFrom: new Map([[42, { since }]]),
+  });
+  expect(fieldsOf(fields).get("q0")).toBe("2026-12-27T21:31:21.000Z");
 });

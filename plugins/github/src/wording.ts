@@ -111,10 +111,36 @@ function factOf(event: Event): string {
       const what = n === 1 ? "a check failed" : `${plural(n, "check")} failed`;
       return `${what} on the latest push, ${checkNames(event.names)} (${n} of ${event.total})`;
     }
-    case "passed":
-      return event.total === 1
-        ? "its one check passed"
-        : `all ${event.total} checks passed`;
+    case "passed": {
+      const passed =
+        event.total === 1
+          ? "its one check passed"
+          : `all ${event.total} checks passed`;
+      if (event.merge === "queued")
+        return `${passed}. It is in the merge queue and has not merged yet`;
+      if (event.merge === "auto")
+        return `${passed}. Auto-merge is on and it has not merged yet`;
+      return passed;
+    }
+    case "removed": {
+      const what =
+        event.reason === "manual"
+          ? "someone removed it from the merge queue manually"
+          : `GitHub removed it from the merge queue${event.reason ? ` (${event.reason})` : ""}`;
+      const base = cleaned(event.base);
+      let said = `${what}. It is not in ${base}`;
+      const run = event.run;
+      if (run !== null) {
+        if (run.cancelled) {
+          said += `. Queue run ${run.id} was cancelled`;
+          if (run.failed.length) said += `. ${checkNames(run.failed)} failed`;
+        } else if (run.failed.length)
+          said += `. Queue run ${run.id} failed on ${checkNames(run.failed)}`;
+        else said += `. The queue run was ${run.id}`;
+      }
+      if (event.again) said += ". It is back in the merge queue";
+      return said;
+    }
     case "review": {
       const who = cleaned(event.who);
       const did =
@@ -197,12 +223,23 @@ export function noticeOf(
     const by = end.by === null ? "" : ` by ${cleaned(end.by)}`;
     return `${tag} was closed${by}. The watch on it has ended.`;
   }
-  const facts = events.map(factOf);
+  const other = events.filter((event) => event.kind !== "removed");
+  const removals = events.filter((event) => event.kind === "removed");
+  const facts = other.map(factOf);
   const said =
     facts.length <= 2
       ? facts.join(", and ")
       : `${facts.slice(0, -1).join(", ")}, and ${facts[facts.length - 1]}`;
-  const lines = [`${tag}: ${said}.`, readOf(events, ref.number, repo)];
+  const summary = [said, ...removals.map(factOf)].filter(Boolean).join(". ");
+  const lines = [`${tag}: ${summary}.`];
+  if (other.length || removals.some((event) => !event.run)) {
+    lines.push(readOf(other.length ? other : events, ref.number, repo));
+  }
+  for (const { run } of removals) {
+    if (!run) continue;
+    const logs = run.failed.length ? " --log-failed" : "";
+    lines.push(`Read it with gh run view ${run.id} --repo ${repo}${logs}.`);
+  }
   if (instructions !== null && instructions !== "") {
     lines.push(`${INSTRUCTIONS} ${instructions}`);
   }

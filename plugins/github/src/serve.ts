@@ -50,7 +50,7 @@ const WATCH_TOOL = {
   // plugin's own store: it changes nothing in the repository or on GitHub.
   readOnly: true,
   description:
-    "Watches a pull request for this session. The conversation is told when its checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed, and the watch ends with the merge or the close. Each notice says what changed and the gh command that reads the rest. pr is the pull request's number, owner/repo#number, host/owner/repo#number or address; without a host it means the session's checkout's, and without pr the session's only open pull request is watched. instructions, what the prompter asked to be done when told, are repeated with each notice. stop: true ends the watch.",
+    "Watches a pull request for this session. The conversation is told when its checks finish, a review or comment comes, it conflicts with its base, it leaves the merge queue, or it is merged or closed, and the watch ends with the merge or the close. Each notice says what changed and the gh command that reads the rest. pr is the pull request's number, owner/repo#number, host/owner/repo#number or address; without a host it means the session's checkout's, and without pr the session's only open pull request is watched. instructions, what the prompter asked to be done when told, are repeated with each notice. stop: true ends the watch.",
   inputSchema: {
     type: "object",
     properties: {
@@ -81,7 +81,7 @@ export function watchingText(
   const tag = `#${ref.number}`;
   return [
     `Watching ${tag} in ${repoOf(ref)}.`,
-    "This conversation is told when checks finish, a review or comment comes, it conflicts with its base, or it is merged or closed.",
+    "This conversation is told when checks finish, a review or comment comes, it conflicts with its base, it leaves the merge queue, or it is merged or closed.",
     ...(instructions === null
       ? []
       : ["The instructions are repeated with each notice."]),

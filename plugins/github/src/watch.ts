@@ -181,6 +181,8 @@ export class Watch {
   readonly #folds = new Map<string, string>();
   readonly #marks = new Map<string, string>();
   readonly #watches: Watches;
+  /** Hosts whose schema rejected the merge queue fields. */
+  readonly #withoutQueue = new Set<string>();
   /** When each watched pull request's head was last seen to move. */
   readonly #moved = new Map<string, number>();
   #settle: (() => void) | null = null;
@@ -791,12 +793,20 @@ export class Watch {
       if (until !== null) {
         troubles.set(repoKey(ask), { kind: "limited", host: ask.host, until });
       } else {
+        if (!this.#withoutQueue.has(ask.host)) {
+          for (const number of ask.numbers) {
+            const watch = watched.get(pullKey({ ...ask, number }));
+            if (watch === undefined) continue;
+            ask.queueFrom ??= new Map();
+            ask.queueFrom.set(number, watch.queueFrom);
+          }
+        }
         asks.push(ask);
       }
     }
     const answers = await Promise.all(
       asks.map((ask) =>
-        readRepo(this.#gh, ask).catch(
+        readRepo(this.#gh, ask, this.#withoutQueue).catch(
           (error: unknown): { trouble: Trouble } => ({
             trouble: {
               kind: "failed",

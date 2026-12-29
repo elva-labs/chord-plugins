@@ -1,12 +1,12 @@
 /**
  * What happened to a watched pull request between two reads: its checks
  * settled, a review or comments came from someone other than the
- * signed-in user, it began to conflict with its base, or it was merged or
- * closed. What a read finds is kept as what was looked at, so each event
- * is told once. Falling behind its base is never an event.
+ * signed-in user, it began to conflict with its base, it left the merge
+ * queue, or it was merged or closed. Each event is told once.
+ * Falling behind its base is never an event.
  */
 
-import type { Pull } from "./pulls.js";
+import type { Pull, Queue, QueueRun } from "./pulls.js";
 import { checksOf, reviewsOf } from "./standing.js";
 
 /** What was last looked at of a watched pull request. */
@@ -25,12 +25,21 @@ export interface Looked {
       was then. */
   mergeable: "MERGEABLE" | "CONFLICTING" | null;
   baseOid: string;
+  /** Removals at the most recent second, where several ids can tie. */
+  removed?: { at: number; ids: string[]; cursor?: string };
 }
 
 /** Something to tell of a watched pull request. */
 export type Event =
   | { kind: "failed"; names: string[]; total: number }
-  | { kind: "passed"; total: number }
+  | { kind: "passed"; total: number; merge?: Queue["merge"] }
+  | {
+      kind: "removed";
+      base: string;
+      reason: string | null;
+      run: QueueRun | null;
+      again: boolean;
+    }
   | {
       kind: "review";
       who: string;
@@ -51,7 +60,49 @@ export const ORDER: Event["kind"][] = [
   "passed",
   "review",
   "comments",
+  "removed",
 ];
+
+/** GitHub records queue removals even when the entire stay in the
+    queue was between reads. Never infer one from membership alone. */
+export function removalsSince(
+  start: number,
+  looked: Looked,
+  pull: Pull,
+  events: Event[],
+): void {
+  const queue = pull.queue;
+  if (!queue || pull.state !== "OPEN") return;
+  const firstSecond = Math.floor(start / 1000) * 1000;
+  // An unreadable page can still have a cursor to the next page.
+  if (!queue.removals.length && queue.endCursor) {
+    looked.removed = {
+      at: looked.removed?.at ?? firstSecond,
+      ids: looked.removed?.ids ?? [],
+      cursor: queue.endCursor,
+    };
+  }
+  for (const { id, at, reason, run } of queue.removals) {
+    const last = looked.removed;
+    if (
+      at < firstSecond ||
+      (last && (at < last.at || (at === last.at && last.ids.includes(id))))
+    )
+      continue;
+    looked.removed = {
+      at,
+      ids: last?.at === at ? [...last.ids, id] : [id],
+      cursor: queue.endCursor,
+    };
+    events.push({
+      kind: "removed",
+      base: pull.base,
+      reason,
+      run,
+      again: queue.merge === "queued",
+    });
+  }
+}
 
 const TOLD = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]);
 
@@ -157,6 +208,7 @@ export function since(
     commentCount: pull.commentCount,
     mergeable: known ?? before.mergeable,
     baseOid: known === null ? before.baseOid : pull.baseOid,
+    removed: before.removed,
   };
 
   if (before.state === "OPEN" && pull.state === "MERGED") {
@@ -198,7 +250,7 @@ export function since(
     events.push(
       settled.result === "fail"
         ? { kind: "failed", names: checks.failed, total: pull.checks.length }
-        : { kind: "passed", total: checks.passed },
+        : { kind: "passed", total: checks.passed, merge: pull.queue?.merge },
     );
   }
 
